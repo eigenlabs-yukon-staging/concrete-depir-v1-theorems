@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 2,
+  "name": "concrete-depir-v1-theorems",
+  "tracks": [
+    {
+      "name": "main",
+      "description": "Concrete DEPIR (dev beta) public theorems track: self-contained PIR protocol proofs & costs.py cited via prior_results across size tracks.",
+      "category": "math",
+      "mode": "pareto",
+      "promotionMode": "manual",
+      "direction": "-",
+      "objectives": [
+        {
+          "name": "W",
+          "direction": "-"
+        },
+        {
+          "name": "S",
+          "direction": "-"
+        },
+        {
+          "name": "C",
+          "direction": "-"
+        },
+        {
+          "name": "L",
+          "direction": "-"
+        },
+        {
+          "name": "P",
+          "direction": "-"
+        }
+      ],
+      "paretoPolicies": {
+        "scoring": {
+          "version": "concrete-depir-pareto-v1"
+        },
+        "validity": {
+          "version": "concrete-depir-rev6.4-v1"
+        }
+      },
+      "editablePaths": [
+        "submission"
+      ],
+      "submissionAdmission": {
+        "version": 1,
+        "submissionReferencesEnabled": true
+      },
+      "setupCommand": [
+        "llm-verifier",
+        "intake",
+        "--root",
+        ".",
+        "--out",
+        ".yukon/work/intake.json"
+      ],
+      "benchmarkCommand": [
+        "llm-verifier",
+        "finalize",
+        "--intake",
+        ".yukon/work/intake.json",
+        "--initial",
+        ".yukon/work/initial.json",
+        "--initial-review",
+        ".yukon/work/review.json",
+        "--score",
+        ".yukon/score.json",
+        "--dossier",
+        ".yukon/dossier.json"
+      ],
+      "scorePath": ".yukon/score.json",
+      "maxSubmissionBytes": 524288,
+      "runner": {
+        "provider": "github-actions",
+        "workflow": "benchmark.yml",
+        "scoreArtifactName": "benchmark-score",
+        "maxConcurrentWorkflows": 2,
+        "artifactArchive": {
+          "prefixes": [
+            "llmv-",
+            "verifier-"
+          ]
+        }
+      },
+      "measure": {
+        "axes": [
+          {
+            "objective": "W",
+            "label": "W",
+            "unit": ""
+          },
+          {
+            "objective": "S",
+            "label": "S",
+            "unit": ""
+          },
+          {
+            "objective": "C",
+            "label": "C",
+            "unit": ""
+          },
+          {
+            "objective": "L",
+            "label": "L",
+            "unit": ""
+          },
+          {
+            "objective": "P",
+            "label": "P",
+            "unit": ""
+          }
+        ],
+        "complexityTabs": []
+      }
+    }
+  ]
+}

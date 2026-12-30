@@ -1,0 +1,21 @@
+{
+  "name": "Concrete DEPIR Theorems (dev beta)",
+  "website": "https://yukon.org/concrete-depir-v1-theorems",
+  "partA": {
+    "executionLocation": true,
+    "publication": true,
+    "ipAndPromotion": true,
+    "dataInventory": true,
+    "coveredData": true,
+    "rewards": true,
+    "thirdParties": true,
+    "licensing": true
+  },
+  "requirements": "Python 3.11+ (standard library only) for local costs.py and odc_scan.py verification",
+  "openSourceComponents": [],
+  "verifier": "none",
+  "prizeAdministrator": "none",
+  "promoters": [],
+  "yukonPoints": false,
+  "deviations": []
+}

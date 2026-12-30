@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "id": "concrete-depir-v1-theorems",
+  "rules_path": "rules.md",
+  "review_standard": "concrete-depir-rev6.4-v1",
+  "structured_claims": "atomic-v1",
+  "structured_metrics": {
+    "version": "structured-metrics-v1",
+    "path": "depir",
+    "value": "data",
+    "envelope": {
+      "version": "cdp1",
+      "rules": "rev6.4",
+      "size": "theorems"
+    },
+    "resources": [
+      {
+        "claim": 0,
+        "key": "theorem",
+        "match": {
+          "kind": "theorem"
+        }
+      }
+    ]
+  },
+  "objectives": [
+    {
+      "name": "W",
+      "direction": "-",
+      "unit": "work units",
+      "semantics": "Exact integer server work max_j (32768*R_j + G_A,j) at n = 10^9 bits, verified by protected checker depir_point.",
+      "score_source": {
+        "claim": 1
+      },
+      "score_minimum": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "name": "S",
+      "direction": "-",
+      "unit": "bits",
+      "semantics": "Exact integer per-server storage max_j S_j at n = 10^9 bits, subject to ceil(n/2) <= S <= max(1000n, 10^14).",
+      "score_source": {
+        "claim": 2
+      },
+      "score_minimum": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "name": "C",
+      "direction": "-",
+      "unit": "bits",
+      "semantics": "Exact integer per-server communication max_j (C_q,j + C_a,j) at n = 10^9 bits.",
+      "score_source": {
+        "claim": 3
+      },
+      "score_minimum": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "name": "L",
+      "direction": "-",
+      "unit": "gates",
+      "semantics": "Exact integer client Boolean circuit gates G_Q + G_R (including reference_circuits conversion overhead) at n = 10^9 bits.",
+      "score_source": {
+        "claim": 4
+      },
+      "score_minimum": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "name": "P",
+      "direction": "-",
+      "unit": "units",
+      "semantics": "Exact integer per-server preprocessing max_j (S_j + G_P,j) at n = 10^9 bits.",
+      "score_source": {
+        "claim": 5
+      },
+      "score_minimum": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    }
+  ],
+  "allow_unscored": true,
+  "policies": {
+    "scoring": {
+      "version": "concrete-depir-pareto-v1"
+    },
+    "validity": {
+      "version": "concrete-depir-rev6.4-v1"
+    }
+  },
+  "supported_policies": {
+    "scoring": [
+      {
+        "selector": {
+          "version": "concrete-depir-pareto-v1"
+        },
+        "instructions": "Concrete DEPIR (dev beta) public theorems track (rules.md rev 6.4, checker 6.3-fix9). Unscored theorem-only submissions establish a full \u00a78 PIR protocol proof and executable costs.py across its declared parameter range (omit claims 1..5, return scores: null). Cited via prior_results on size tracks concrete-depir-n1e9..n1e24."
+      }
+    ],
+    "validity": [
+      {
+        "selector": {
+          "version": "concrete-depir-rev6.4-v1"
+        },
+        "instructions": "Apply rules.md (revision 6.4) atomically on the public theorem track (all declared parameters) following the reviewer checklist (A completeness & whole-range theorem, B model/formats, C correctness & exact kc, D privacy & exact kp, E exact fixed quantities, F no padding kinds 1-5 with stated repair costs on failure, G cost script & sound small-case test of procedure-defined counts, H related work). Inspect the sandbox initial_runs outputs of costs.py and small_case_test(), and verify that the protected depir_point checker inputs match the theorem and costs.py for the declared parameters. Cited prior_results may be used only within their exact declared theorem range and hypotheses.\n\n# Reviewer instructions: concrete DEPIR submissions (rules.md revision 6.3)\n\nYou review one submission: `proof.md`, its declared claims and `costs.py`. `rules.md` is the contract. Where its\nplain words and its formal definitions could be read differently, the formal definitions govern. \"\u00a7\" below means a\nsection of `rules.md`.\n\nYour job is mathematical. Decide whether the scheme is correct and private within its declared error bounds,\nwhether every claimed quantity is exactly right for the circuits the submission describes, whether `costs.py`\ncomputes exactly the theorem's expressions, and whether the submission obeys the rules. The board checker does the\nrest.\n\n## How to work\n\n- **Judge the circuits as described.** A value that would be right for a better or different circuit is wrong for\n  this one. Do not repair the submission: a missing step that is not routine is a failure, and so is a wrong count\n  even when the correct count would also be acceptable.\n- **Recompute; do not trust.** For every closed-form count, take the smallest parameters the theorem allows (and\n  one step larger), enumerate the circuit by hand and compare with the formula. Check a small case of every\n  correctness identity the same way. For a procedure-defined count (\u00a73, \u00a78), check the procedure instead (G2).\n- **Check each server separately.** Asymmetric schemes have two different records; check both columns.\n- **Check every listed point**, not a typical one: side conditions, widths, coin budgets and special cases at the\n  smallest and largest parameters.\n- **Cross-check** the theorem, the proof text, `costs.py` and the declared claims: every number must agree.\n- Running code, where your setup allows it, is optional and never replaces these checks.\n\n## Checklist\n\nMark every item PASS, FAIL, UNCONFIRMED or N/A.\n\n**A. Completeness**\n\n- **A1** (\u00a78.1, \u00a78.4) Every circuit (Preprocess_j, Query, Answer_j, Reconstruct) is described completely enough\n  to count every gate and every read node for explicit integer parameters, including address arithmetic, index\n  decoding, masking and output selection.\n- **A2** (\u00a78.4, \u00a75) The theorem states `n0`, `\u03b5_c`, `\u03b5_p` and, for each server, `S_j`, `R_j`, `B_j`, `U_j`,\n  `G_A,j`, `G_P,j`, `C_q,j`, `C_a,j`, plus `G_Q` and `G_R`, as integer expressions with every side condition. No\n  `O(\u00b7)`, no \"large enough\", no unstated constants.\n- **A3** (\u00a74.1) The layout of each `DS_j` is stated: which bits sit at which positions, so that read addresses and\n  block counts follow from it.\n- **A4** (\u00a78.4) The theorem holds at **every** parameter value in its stated range, not only at the listed points.\n  Check its side conditions and the proof's steps at the edges of the range (smallest and largest values, parity\n  and divisibility cases), not only where points are listed. A statement that is false anywhere in its range fails,\n  even if every listed point is right; the submitter can resubmit with a narrower range.\n- **A5** (\u00a76.4, \u00a78) A cited accepted theorem ("
+      }
+    ]
+  },
+  "provider": {
+    "model": "gpt-6-astra",
+    "reasoning_effort": "high",
+    "max_completion_tokens": 32768,
+    "timeout_seconds": 1200,
+    "background": true,
+    "max_attempts": 1
+  },
+  "judging": {
+    "profile": "builtin:math-committee-v1"
+  },
+  "limits": {
+    "max_files": 32,
+    "max_file_bytes": 131072,
+    "max_submission_bytes": 524288,
+    "max_initial_runs": 4,
+    "max_followups": 2,
+    "run_seconds": 120,
+    "initial_seconds": 600,
+    "followup_seconds": 300,
+    "total_seconds": 600,
+    "stdout_bytes": 131072,
+    "stderr_bytes": 65536,
+    "total_output_bytes": 2097152,
+    "memory_mb": 512,
+    "cpus": 2,
+    "total_review_seconds": 2400,
+    "total_provider_requests": 24,
+    "total_review_tokens": 524288
+  },
+  "checkers": [
+    {
+      "id": "depir_point",
+      "description": "Exact Concrete DEPIR candidate validator (rules.md rev 6.4, n = 10^9).",
+      "source": "checkers/depir_point.py",
+      "files": [
+        "checkers/depir_point.py",
+        "checkers/odc_scan.py",
+        "checkers/reference_circuits.py"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "k": {
+            "type": "integer",
+            "minimum": 9,
+            "maximum": 24
+          },
+          "pts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "n0": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "s1": {
+                  "type": "array",
+                  "minItems": 8,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "s2": {
+                  "type": "array",
+                  "minItems": 8,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "gq": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "gr": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "kc": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "kp": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "id",
+                "n0",
+                "s1",
+                "s2",
+                "gq",
+                "gr",
+                "kc",
+                "kp"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "conversion": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 16,
+                "enum": [
+                  "pad",
+                  "copies",
+                  "direct_sum"
+                ]
+              },
+              "x": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "y": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 64
+              },
+              "a": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "b": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "kind",
+              "x",
+              "y",
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          },
+          "claimed_scores": {
+            "type": "object",
+            "properties": {
+              "W": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "S": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "C": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "L": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "P": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "W",
+              "S",
+              "C",
+              "L",
+              "P"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "k",
+          "pts",
+          "conversion",
+          "claimed_scores"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "passed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "W": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "S": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "C": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "L": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "P": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "passed",
+          "reason",
+          "W",
+          "S",
+          "C",
+          "L",
+          "P"
+        ],
+        "additionalProperties": false
+      },
+      "required_for_score": true
+    }
+  ]
+}
