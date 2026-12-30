@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
+  "title": "Telescoping-XOR two-server PIR with storage exactly n (S = n0, W = 2 n0 + N - 1, perfect)",
   "claims": [
     {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
+      "statement": "For every integer n0 > w = 32768, the two-server telescoping-XOR scheme of proof.md (storage DS_j = x, N = ceil(n0/w) read nodes per server choosing block k or k+1 by the prefix parity of the query) is perfectly correct and perfectly private, and its per-server quantities (S_j = n0, R_j = B_j = N, U_j = n0, G_A,j = (N-1) + w(N-2) + 2r with r = n0 - (N-1)w, G_P,j = 0, C_q,j = N, C_a,j = w) and client gate counts (G_Q = F(N-1) + N, G_R = 98861) are exactly as stated in proof.md section 0 and computed by costs.py.",
       "evidence": [
         "proof.md",
         "costs.py"
@@ -14,61 +14,116 @@
         "size": "theorems",
         "kind": "theorem",
         "data": {
-          "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
+          "family": "telescoping-xor",
+          "variant": "tx-S=n",
+          "params": "integer n0 > 32768",
+          "costs_sha256": "ba705a6613e8df2b6770a3d6d953715a675109ae68ba4d3e1b25f5f9c8e4d890",
           "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "tx1e9",
+            "n0": "1000000000",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1000000000",
+              "30518",
+              "30518",
+              "1000000000",
+              "1000016693",
+              "0",
+              "30518",
+              "32768"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1000000000",
+              "30518",
+              "30518",
+              "1000000000",
+              "1000016693",
+              "0",
+              "30518",
+              "32768"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "61486",
+            "gr": "98861",
             "kc": "p",
             "kp": "p"
           },
           "conversion": {
             "kind": "pad",
-            "x": "m23D5",
+            "x": "tx1e9",
             "y": "",
             "a": "1",
             "b": "1"
           },
           "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
+            "W": "2000030517",
+            "S": "1000000000",
+            "C": "63286",
+            "L": "160347",
+            "P": "1000000000"
           }
         }
       }
+    },
+    {
+      "statement": "At grid size n = 10^9 (native point n0 = 10^9 served by padding, rules 5.1), the scheme's server work max_j (32768 R_j + G_A,j) is exactly W = 2000030517.",
+      "score": {
+        "numerator": "2000030517",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9 (native point n0 = 10^9 served by padding, rules 5.1), the scheme's storage max_j S_j is exactly S = 1000000000.",
+      "score": {
+        "numerator": "1000000000",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9 (native point n0 = 10^9 served by padding, rules 5.1), the scheme's communication max_j (C_q,j + C_a,j) is exactly C = 63286.",
+      "score": {
+        "numerator": "63286",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9 (native point n0 = 10^9 served by padding, rules 5.1), the scheme's client gates G_Q + G_R is exactly L = 160347.",
+      "score": {
+        "numerator": "160347",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9 (native point n0 = 10^9 served by padding, rules 5.1), the scheme's preprocessing max_j (S_j + G_P,j) is exactly P = 1000000000.",
+      "score": {
+        "numerator": "1000000000",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
     }
   ],
   "experiments": [
     {
       "id": "run_costs",
       "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
+      "purpose": "Run small_case_test() (exhaustive query/decoder checks, reconstruction over all c, end-to-end protocol with read nodes; answer_symbolic: the answer circuit for ALL databases) and emit the declared native point at n = 10^9.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -77,6 +132,7 @@
             "maxLength": 32,
             "enum": [
               "small_case_test",
+              "answer_symbolic",
               "size"
             ]
           },
@@ -98,6 +154,10 @@
           "k": 9
         },
         {
+          "mode": "answer_symbolic",
+          "k": 9
+        },
+        {
           "mode": "size",
           "k": 9
         }
@@ -111,47 +171,47 @@
         "k": 9,
         "pts": [
           {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "tx1e9",
+            "n0": "1000000000",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1000000000",
+              "30518",
+              "30518",
+              "1000000000",
+              "1000016693",
+              "0",
+              "30518",
+              "32768"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1000000000",
+              "30518",
+              "30518",
+              "1000000000",
+              "1000016693",
+              "0",
+              "30518",
+              "32768"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "61486",
+            "gr": "98861",
             "kc": "p",
             "kp": "p"
           }
         ],
         "conversion": {
           "kind": "pad",
-          "x": "m23D5",
+          "x": "tx1e9",
           "y": "",
           "a": "1",
           "b": "1"
         },
         "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
+          "W": "2000030517",
+          "S": "1000000000",
+          "C": "63286",
+          "L": "160347",
+          "P": "1000000000"
         }
       }
     }
