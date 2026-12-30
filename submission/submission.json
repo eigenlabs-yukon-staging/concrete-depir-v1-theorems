@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
+  "title": "Finite differences up to degree 7 (+ split download): (18,7) at n = 10^9 with W = 32,374,802 at S = 8.6n; structural query checks; W halved within 16n for n >= 10^11, perfect",
   "claims": [
     {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
+      "statement": "Part A: for every pair of integers (m, D) with D odd and 3 <= D <= m/2 (r = (D-1)/2, C = C(m, D), n0 = 32768 C), the two-server finite-difference PIR scheme of proof.md part A is perfectly correct and perfectly private, with per-server quantities S_j = w 2^m, R_j = B_j = V(m, r), U_j = w V(m, r), G_A,j = m, G_P,j = w Z(m, D), C_q,j = m, C_a,j = w V(m, r) and client counts G_Q = F(C - 1) + D C, G_R = sum_{s=2..r} C(m, s) + w (3 V(m, r) - 2) + RSEL(w), exactly as in proof.md section 0, with no padding at the 30 listed points ((m,3) m in {7,8,11,12,13,14}, (m,5) m = 10..20, (23,5), (m,7) m = 14..25). Part B: for every integer n0 >= 2, the split-download scheme of proof.md part B (server 2 stores x[0, h), server 1 x[h, n0), h = ceil(n0/2); empty queries; constant-address reads of the whole stored half; client RSEL(n0)) is perfectly correct and perfectly private with S_1 = n0 - h, S_2 = h, R_j = B_j = ceil(S_j / w), U_j = C_a,j = S_j, G_A,j = G_P,j = C_q,j = 0, G_Q = 0, G_R = RSEL(n0), listed at the 32 sizes sd_listed_n0(). Part C: nominated direct sums of these points (rules 5.3) per grid size by nominations(k). costs.py computes both theorems (fd_costs, sd_costs) and builds every circuit. Scored candidate at n = 10^9: the listed point (m, D) = (18, 7) (n0 = 1,042,808,832 >= n), padded (rules 5.1).",
       "evidence": [
         "proof.md",
         "costs.py"
@@ -14,61 +14,146 @@
         "size": "theorems",
         "kind": "theorem",
         "data": {
-          "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
+          "family": "finite-differences+split-download",
+          "variant": "fd-sd-mix",
+          "params": "part A: integers m, D with D odd, 3 <= D <= m/2 (costs.check_params validates type and range), listed (m,3) m in {7,8,11,12,13,14}, (m,5) m=10..20, (23,5), (m,7) m=14..25; part B: integer n0 >= 2 (costs.halves validates), listed at sd_listed_n0()",
+          "costs_sha256": "83a03735c2e776633537ee9253fff5511fb8f01763293abe0bcfd28352dc5a2f",
           "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "fd_m18_D7",
+            "n0": "1042808832",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "8589934592",
+              "988",
+              "988",
+              "32374784",
+              "18",
+              "45677936640",
+              "18",
+              "32374784"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "8589934592",
+              "988",
+              "988",
+              "32374784",
+              "18",
+              "45677936640",
+              "18",
+              "32374784"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "255053",
+            "gr": "97125878",
             "kc": "p",
             "kp": "p"
           },
           "conversion": {
             "kind": "pad",
-            "x": "m23D5",
+            "x": "fd_m18_D7",
             "y": "",
             "a": "1",
             "b": "1"
           },
           "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
-          }
+            "W": "32374802",
+            "S": "8589934592",
+            "C": "32374802",
+            "L": "97380931",
+            "P": "54267871232"
+          },
+          "nominations_k9": [
+            {
+              "n": "1000000000",
+              "X": "fd_m11_D5",
+              "a": "28",
+              "Y": "fd_m7_D3",
+              "b": "503"
+            },
+            {
+              "n": "1000000000",
+              "X": "fd_m18_D5",
+              "a": "1",
+              "Y": "fd_m19_D5",
+              "b": "2"
+            },
+            {
+              "n": "1000000000",
+              "X": "fd_m11_D5",
+              "a": "10",
+              "Y": "sd_n848611840",
+              "b": "1"
+            },
+            {
+              "n": "1000000000",
+              "X": "fd_m11_D5",
+              "a": "25",
+              "Y": "sd_n621529600",
+              "b": "1"
+            }
+          ]
         }
       }
+    },
+    {
+      "statement": "At grid size n = 10^9, the listed native point (m, D) = (18, 7) (n0 = 1,042,808,832 >= n, padded, rules 5.1) has server work max_j (32768 R_j + G_A,j) exactly W = 32374802.",
+      "score": {
+        "numerator": "32374802",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the listed native point (m, D) = (18, 7) (n0 = 1,042,808,832 >= n, padded, rules 5.1) has storage max_j S_j exactly S = 8589934592.",
+      "score": {
+        "numerator": "8589934592",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the listed native point (m, D) = (18, 7) (n0 = 1,042,808,832 >= n, padded, rules 5.1) has communication max_j (C_q,j + C_a,j) exactly C = 32374802.",
+      "score": {
+        "numerator": "32374802",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the listed native point (m, D) = (18, 7) (n0 = 1,042,808,832 >= n, padded, rules 5.1) has client gates G_Q + G_R exactly L = 97380931.",
+      "score": {
+        "numerator": "97380931",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the listed native point (m, D) = (18, 7) (n0 = 1,042,808,832 >= n, padded, rules 5.1) has preprocessing max_j (S_j + G_P,j) exactly P = 54267871232.",
+      "score": {
+        "numerator": "54267871232",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
     }
   ],
   "experiments": [
     {
       "id": "run_costs",
       "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
+      "purpose": "client_test: range decoder and range selector counts/functions/exhaustive replacement scans; query count, function and exhaustive replacement scan on small cases; reconstruction count, function and replacement scan over real executions. query_listed_test: query count, wire distinctness and decoder replacement scan at the 21 listed points in full form (D <= 5 or C <= 12000), decoder count at the other 9. query_struct_test: structural query checks S1-S3 (sub-decoder replacement scans with witness search, no chain prefix a union of rows/columns, distinct chain prefixes) at all 30 listed points. server_test: preprocessing count and exact linear forms, answer circuits with read nodes, whole protocol, recomputed counts at all 30 FD listed points; part B answer/reconstruction/protocol tests and counts at all 32 SD listed points; prints listed points and nominations at 10^k. small_case_test: all four. size: listed points and nominations at 10^k.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -76,6 +161,10 @@
             "type": "string",
             "maxLength": 32,
             "enum": [
+              "client_test",
+              "query_listed_test",
+              "query_struct_test",
+              "server_test",
               "small_case_test",
               "size"
             ]
@@ -94,11 +183,19 @@
       },
       "initial_inputs": [
         {
-          "mode": "small_case_test",
+          "mode": "client_test",
           "k": 9
         },
         {
-          "mode": "size",
+          "mode": "query_listed_test",
+          "k": 9
+        },
+        {
+          "mode": "query_struct_test",
+          "k": 9
+        },
+        {
+          "mode": "server_test",
           "k": 9
         }
       ]
@@ -111,47 +208,47 @@
         "k": 9,
         "pts": [
           {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "fd_m18_D7",
+            "n0": "1042808832",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "8589934592",
+              "988",
+              "988",
+              "32374784",
+              "18",
+              "45677936640",
+              "18",
+              "32374784"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "8589934592",
+              "988",
+              "988",
+              "32374784",
+              "18",
+              "45677936640",
+              "18",
+              "32374784"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "255053",
+            "gr": "97125878",
             "kc": "p",
             "kp": "p"
           }
         ],
         "conversion": {
           "kind": "pad",
-          "x": "m23D5",
+          "x": "fd_m18_D7",
           "y": "",
           "a": "1",
           "b": "1"
         },
         "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
+          "W": "32374802",
+          "S": "8589934592",
+          "C": "32374802",
+          "L": "97380931",
+          "P": "54267871232"
         }
       }
     }
