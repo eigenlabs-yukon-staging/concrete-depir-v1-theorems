@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
+  "title": "Finite differences at small dimension: W = 0.193n within S <= 4n at n = 10^9 (direct sum of (11,5) and (7,3)), cheaper reconstruction, perfect",
   "claims": [
     {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
+      "statement": "For every pair of integers (m, D) with D odd and 3 <= D <= m/2 (r = (D-1)/2, C = C(m, D), n0 = 32768 C), the two-server finite-difference PIR scheme of proof.md (one 4 KiB block f_0(y)..f_{w-1}(y) per y in {0,1}^m, f_c the degree-D multilinear polynomial with coefficients x_{w rank(T) + c}; queries z and z XOR 1_S; each server reads the V(m, r) blocks q_j XOR 1_E, |E| <= r; the client XORs the two servers' blocks per E, masks with [E subset S], accumulates, and selects copy c with RSEL(w)) is perfectly correct and perfectly private, and its per-server quantities (S_j = w 2^m, R_j = B_j = V(m, r), U_j = w V(m, r), G_A,j = m, G_P,j = w Z(m, D), C_q,j = m, C_a,j = w V(m, r)) and client gate counts (G_Q = F(C - 1) + D C, G_R = sum_{s=2..r} C(m, s) + w (3 V(m, r) - 2) + RSEL(w)) are exactly as stated in proof.md section 0, with no padding at every listed point. costs.py computes them for every such pair (fd_costs, point) and builds every circuit (build_query, build_preprocess, build_answer, build_reconstruct). Listed native points: (m, 3) for m in {7, 8, 11, 12, 13, 14} and (m, 5) for m = 10..20; nominated direct sums per grid size by nominations(k). Scored candidate at n = 10^9: the nominated direct sum ((11,5), 28, (7,3), 503).",
       "evidence": [
         "proof.md",
         "costs.py"
@@ -15,60 +15,159 @@
         "kind": "theorem",
         "data": {
           "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
+          "variant": "fd-small-m",
+          "params": "integers m, D with D odd, 3 <= D <= m/2 (costs.check_params validates type and range); listed: (m,3) m in {7,8,11,12,13,14}, (m,5) m=10..20",
+          "costs_sha256": "e1414c58536dc5f0669e952a9d3f12404cc43058bf103a6cb79c8d0220816a22",
           "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "fd_m11_D5",
+            "n0": "15138816",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "67108864",
+              "67",
+              "67",
+              "2195456",
+              "11",
+              "167772160",
+              "11",
+              "2195456"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "67108864",
+              "67",
+              "67",
+              "2195456",
+              "11",
+              "167772160",
+              "11",
+              "2195456"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "2840",
+            "gr": "6586980",
+            "kc": "p",
+            "kp": "p"
+          },
+          "headline_point_y": {
+            "id": "fd_m7_D3",
+            "n0": "1146880",
+            "s1": [
+              "4194304",
+              "8",
+              "8",
+              "262144",
+              "7",
+              "6291456",
+              "7",
+              "262144"
+            ],
+            "s2": [
+              "4194304",
+              "8",
+              "8",
+              "262144",
+              "7",
+              "6291456",
+              "7",
+              "262144"
+            ],
+            "gq": "157",
+            "gr": "786989",
             "kc": "p",
             "kp": "p"
           },
           "conversion": {
-            "kind": "pad",
-            "x": "m23D5",
-            "y": "",
-            "a": "1",
-            "b": "1"
+            "kind": "direct_sum",
+            "x": "fd_m11_D5",
+            "y": "fd_m7_D3",
+            "a": "28",
+            "b": "503"
           },
           "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
-          }
+            "W": "193335029",
+            "S": "3988783104",
+            "C": "193331218",
+            "L": "580295834",
+            "P": "11851005952"
+          },
+          "nominations_k9": [
+            {
+              "n": "1000000000",
+              "X": "fd_m11_D5",
+              "a": "28",
+              "Y": "fd_m7_D3",
+              "b": "503"
+            },
+            {
+              "n": "1000000000",
+              "X": "fd_m18_D5",
+              "a": "1",
+              "Y": "fd_m19_D5",
+              "b": "2"
+            }
+          ]
         }
       }
+    },
+    {
+      "statement": "At grid size n = 10^9, the nominated direct sum (X, a, Y, b) = ((11,5), 28, (7,3), 503) of two listed native points (rules 5.3) has server work max_j (32768 R_j + G_A,j) exactly W = 193335029.",
+      "score": {
+        "numerator": "193335029",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the nominated direct sum (X, a, Y, b) = ((11,5), 28, (7,3), 503) of two listed native points (rules 5.3) has storage max_j S_j exactly S = 3988783104.",
+      "score": {
+        "numerator": "3988783104",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the nominated direct sum (X, a, Y, b) = ((11,5), 28, (7,3), 503) of two listed native points (rules 5.3) has communication max_j (C_q,j + C_a,j) exactly C = 193331218.",
+      "score": {
+        "numerator": "193331218",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the nominated direct sum (X, a, Y, b) = ((11,5), 28, (7,3), 503) of two listed native points (rules 5.3) has client gates (rules 5.3 direct-sum L) exactly L = 580295834.",
+      "score": {
+        "numerator": "580295834",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
+    },
+    {
+      "statement": "At grid size n = 10^9, the nominated direct sum (X, a, Y, b) = ((11,5), 28, (7,3), 503) of two listed native points (rules 5.3) has preprocessing max_j (S_j + G_P,j) exactly P = 11851005952.",
+      "score": {
+        "numerator": "11851005952",
+        "denominator": "1"
+      },
+      "evidence": [
+        "proof.md",
+        "costs.py"
+      ]
     }
   ],
   "experiments": [
     {
       "id": "run_costs",
       "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
+      "purpose": "client_test: range decoder and range selector counts/functions/exhaustive replacement scans; query count, function and exhaustive replacement scan on small cases, plus wire distinctness and decoder replacement scan at all 17 listed points; reconstruction count, function and replacement scan over real executions. server_test: preprocessing count and exact linear forms, answer circuits with read nodes, whole protocol, recomputed counts at all 17 listed points; prints listed points and nominations at 10^k. small_case_test: both. size: listed points and nominations at 10^k.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -76,6 +175,8 @@
             "type": "string",
             "maxLength": 32,
             "enum": [
+              "client_test",
+              "server_test",
               "small_case_test",
               "size"
             ]
@@ -94,11 +195,11 @@
       },
       "initial_inputs": [
         {
-          "mode": "small_case_test",
+          "mode": "client_test",
           "k": 9
         },
         {
-          "mode": "size",
+          "mode": "server_test",
           "k": 9
         }
       ]
@@ -111,47 +212,75 @@
         "k": 9,
         "pts": [
           {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "fd_m11_D5",
+            "n0": "15138816",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "67108864",
+              "67",
+              "67",
+              "2195456",
+              "11",
+              "167772160",
+              "11",
+              "2195456"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "67108864",
+              "67",
+              "67",
+              "2195456",
+              "11",
+              "167772160",
+              "11",
+              "2195456"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "2840",
+            "gr": "6586980",
+            "kc": "p",
+            "kp": "p"
+          },
+          {
+            "id": "fd_m7_D3",
+            "n0": "1146880",
+            "s1": [
+              "4194304",
+              "8",
+              "8",
+              "262144",
+              "7",
+              "6291456",
+              "7",
+              "262144"
+            ],
+            "s2": [
+              "4194304",
+              "8",
+              "8",
+              "262144",
+              "7",
+              "6291456",
+              "7",
+              "262144"
+            ],
+            "gq": "157",
+            "gr": "786989",
             "kc": "p",
             "kp": "p"
           }
         ],
         "conversion": {
-          "kind": "pad",
-          "x": "m23D5",
-          "y": "",
-          "a": "1",
-          "b": "1"
+          "kind": "direct_sum",
+          "x": "fd_m11_D5",
+          "y": "fd_m7_D3",
+          "a": "28",
+          "b": "503"
         },
         "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
+          "W": "193335029",
+          "S": "3988783104",
+          "C": "193331218",
+          "L": "580295834",
+          "P": "11851005952"
         }
       }
     }
