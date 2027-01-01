@@ -1,0 +1,216 @@
+[
+ {
+  "check": "query-restricted",
+  "h": 16,
+  "b": 128,
+  "gates": 6074,
+  "nots": 0,
+  "executions": 4096,
+  "unrefuted": 0,
+  "seconds": 0.9
+ },
+ {
+  "check": "query-full",
+  "h": 16,
+  "b": 128,
+  "gates": 6074,
+  "flag_gates": 259,
+  "batches": 62,
+  "max_batches": null,
+  "slots_per_batch": 1024,
+  "unresolved_nonflag": 0,
+  "sample": [],
+  "seconds": 1.2
+ },
+ {
+  "check": "query-restricted",
+  "h": 30,
+  "b": 64,
+  "gates": 6595,
+  "nots": 0,
+  "executions": 6144,
+  "unrefuted": 0,
+  "seconds": 1.9
+ },
+ {
+  "check": "query-full",
+  "h": 30,
+  "b": 64,
+  "gates": 6595,
+  "flag_gates": 492,
+  "batches": 140,
+  "max_batches": null,
+  "slots_per_batch": 1024,
+  "unresolved_nonflag": 0,
+  "sample": [],
+  "seconds": 2.2
+ },
+ {
+  "check": "query-restricted",
+  "h": 58,
+  "b": 32,
+  "gates": 7965,
+  "nots": 0,
+  "executions": 5801,
+  "unrefuted": 0,
+  "seconds": 4.9
+ },
+ {
+  "check": "query-full",
+  "h": 58,
+  "b": 32,
+  "gates": 7965,
+  "flag_gates": 886,
+  "batches": 277,
+  "max_batches": null,
+  "slots_per_batch": 1024,
+  "unresolved_nonflag": 0,
+  "sample": [],
+  "seconds": 4.6
+ },
+ {
+  "check": "flag-full",
+  "h": 16,
+  "flag_gates": 259,
+  "exhaustive": true,
+  "ranks": 560,
+  "unresolved": 0,
+  "never_observed": 0,
+  "sample": {},
+  "seconds": 0.1
+ },
+ {
+  "check": "flag-full",
+  "h": 30,
+  "flag_gates": 492,
+  "exhaustive": true,
+  "ranks": 4060,
+  "unresolved": 0,
+  "never_observed": 0,
+  "sample": {},
+  "seconds": 0.3
+ },
+ {
+  "check": "flag-full",
+  "h": 58,
+  "flag_gates": 886,
+  "exhaustive": true,
+  "ranks": 30856,
+  "unresolved": 0,
+  "never_observed": 0,
+  "sample": {},
+  "seconds": 3.6
+ },
+ {
+  "check": "composed-full",
+  "configurations": [
+   {
+    "case": [
+     3,
+     2,
+     1,
+     "sheet",
+     32
+    ],
+    "queries": null,
+    "executions": 299008
+   },
+   {
+    "case": [
+     3,
+     2,
+     1,
+     "table",
+     16
+    ],
+    "queries": 8192,
+    "executions": 16384
+   },
+   {
+    "case": [
+     3,
+     2,
+     2,
+     "table",
+     4
+    ],
+    "queries": 8192,
+    "executions": 16384
+   },
+   {
+    "case": [
+     3,
+     2,
+     1,
+     "sheet",
+     128
+    ],
+    "queries": 8192,
+    "executions": 16384
+   },
+   {
+    "case": [
+     3,
+     3,
+     3,
+     "sheet",
+     128
+    ],
+    "queries": 8192,
+    "executions": 16384
+   },
+   {
+    "case": [
+     3,
+     3,
+     3,
+     "table",
+     16
+    ],
+    "queries": 8192,
+    "executions": 16384
+   }
+  ],
+  "unrefuted": 0,
+  "seconds": 110.9
+ },
+ {
+  "check": "odc-full",
+  "h": 16,
+  "b": 128,
+  "gates": 6074,
+  "counted": 6074,
+  "idx_values": 4096,
+  "const": 0,
+  "own_input": 0,
+  "other_wire": 0,
+  "absorbable_not": 0,
+  "seconds": 102.3
+ },
+ {
+  "check": "odc-full",
+  "h": 30,
+  "b": 64,
+  "gates": 6595,
+  "counted": 6595,
+  "idx_values": 6144,
+  "const": 0,
+  "own_input": 0,
+  "other_wire": 0,
+  "absorbable_not": 0,
+  "seconds": 154.8
+ },
+ {
+  "check": "odc-full",
+  "h": 58,
+  "b": 32,
+  "gates": 7965,
+  "counted": 7965,
+  "idx_values": 5801,
+  "const": 0,
+  "own_input": 0,
+  "other_wire": 0,
+  "absorbable_not": 0,
+  "seconds": 170.8
+ }
+]

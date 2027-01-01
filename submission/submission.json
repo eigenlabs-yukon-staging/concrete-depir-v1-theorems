@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
+  "title": "Theorem: grouped cubic two-server PIR with group-aligned precomputed servers (exact costs)",
   "claims": [
     {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
+      "statement": "For the twelve tuples mode=sheet, b=2^e, (h,e,c) in {(16,7,c): c=7,13,15,17} union {(30,6,c): c=4,5,6,7,8,9,13} union {(58,5,5)}, the two-server scheme of proof.md (grouped cubic client, group-aligned precomputed servers, w = 32768) is perfectly correct and perfectly private, with the per-server quantities and G_R of proof.md section 0 in closed form and G_Q the gate count of the query circuit built by costs.py. The 12 native points of proof.md section 5 are instances; at n = 10^9 they give the candidates listed there.",
       "evidence": [
         "proof.md",
         "costs.py"
@@ -14,51 +14,51 @@
         "size": "theorems",
         "kind": "theorem",
         "data": {
-          "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
+          "family": "grouped-cubic-gradient",
+          "variant": "group-sheet",
+          "params": "mode=sheet, b=2^e, (h,e,c) in {(16,7,c): c=7,13,15,17} union {(30,6,c): c=4,5,6,7,8,9,13} union {(58,5,5)}",
+          "costs_sha256": "54c2bb3475a132c5075336f7d757200ba983372fc8fef8077357bfdd979171c2",
           "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "sheet-h16-b128-c7",
+            "n0": "1174405120",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "43293270343680",
+              "3976",
+              "3976",
+              "130285568",
+              "139345918",
+              "43290793082880",
+              "2047",
+              "2048"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "43293270343680",
+              "3976",
+              "3976",
+              "130285568",
+              "139345918",
+              "43290793082880",
+              "2047",
+              "2048"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "6074",
+            "gr": "6143",
             "kc": "p",
             "kp": "p"
           },
           "conversion": {
             "kind": "pad",
-            "x": "m23D5",
+            "x": "sheet-h16-b128-c7",
             "y": "",
             "a": "1",
             "b": "1"
           },
           "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
+            "W": "269631486",
+            "S": "43293270343680",
+            "C": "4095",
+            "L": "12217",
+            "P": "86584063426560"
           }
         }
       }
@@ -68,7 +68,7 @@
     {
       "id": "run_costs",
       "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
+      "purpose": "Run small_case_test() and emit the listed native points (building every query and reconstruction circuit) in the Docker sandbox.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -84,22 +84,35 @@
             "type": "integer",
             "minimum": 9,
             "maximum": 24
+          },
+          "part": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
           }
         },
         "required": [
           "mode",
-          "k"
+          "k",
+          "part"
         ],
         "additionalProperties": false
       },
       "initial_inputs": [
         {
           "mode": "small_case_test",
-          "k": 9
+          "k": 9,
+          "part": 0
+        },
+        {
+          "mode": "small_case_test",
+          "k": 9,
+          "part": 1
         },
         {
           "mode": "size",
-          "k": 9
+          "k": 9,
+          "part": 0
         }
       ]
     }
@@ -111,47 +124,47 @@
         "k": 9,
         "pts": [
           {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "sheet-h16-b128-c7",
+            "n0": "1174405120",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "43293270343680",
+              "3976",
+              "3976",
+              "130285568",
+              "139345918",
+              "43290793082880",
+              "2047",
+              "2048"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "43293270343680",
+              "3976",
+              "3976",
+              "130285568",
+              "139345918",
+              "43290793082880",
+              "2047",
+              "2048"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "6074",
+            "gr": "6143",
             "kc": "p",
             "kp": "p"
           }
         ],
         "conversion": {
           "kind": "pad",
-          "x": "m23D5",
+          "x": "sheet-h16-b128-c7",
           "y": "",
           "a": "1",
           "b": "1"
         },
         "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
+          "W": "269631486",
+          "S": "43293270343680",
+          "C": "4095",
+          "L": "12217",
+          "P": "86584063426560"
         }
       }
     }
