@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
+  "title": "Split download with recursive digit selection for even sizes",
   "claims": [
     {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
+      "statement": "For every even native size at least two the stated two-server retrieval scheme is perfectly correct and perfectly private and has the exact circuit and storage costs in the theorem. The listed grid points instantiate these formulas.",
       "evidence": [
         "proof.md",
         "costs.py"
@@ -14,51 +14,51 @@
         "size": "theorems",
         "kind": "theorem",
         "data": {
-          "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
+          "family": "recursive-download",
+          "variant": "recursive-9",
+          "params": "even n >= 2",
+          "costs_sha256": "e26a3130d1d0dabebe80747db683dc0425b64a0ab4ced77a743a78660ad68060",
           "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "recursive-9",
+            "n0": "1000000000",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "500000000",
+              "15259",
+              "15259",
+              "500000000",
+              "0",
+              "0",
+              "0",
+              "500000000"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "500000000",
+              "15259",
+              "15259",
+              "500000000",
+              "0",
+              "0",
+              "0",
+              "500000000"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "0",
+            "gr": "2000064205",
             "kc": "p",
             "kp": "p"
           },
           "conversion": {
             "kind": "pad",
-            "x": "m23D5",
+            "x": "recursive-9",
             "y": "",
             "a": "1",
             "b": "1"
           },
           "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
+            "W": "500006912",
+            "S": "500000000",
+            "C": "500000000",
+            "L": "2000064205",
+            "P": "500000000"
           }
         }
       }
@@ -68,7 +68,7 @@
     {
       "id": "run_costs",
       "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
+      "purpose": "Check the recursive selector and emit native costs for the listed sizes.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -111,47 +111,47 @@
         "k": 9,
         "pts": [
           {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "recursive-9",
+            "n0": "1000000000",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "500000000",
+              "15259",
+              "15259",
+              "500000000",
+              "0",
+              "0",
+              "0",
+              "500000000"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "500000000",
+              "15259",
+              "15259",
+              "500000000",
+              "0",
+              "0",
+              "0",
+              "500000000"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "0",
+            "gr": "2000064205",
             "kc": "p",
             "kp": "p"
           }
         ],
         "conversion": {
           "kind": "pad",
-          "x": "m23D5",
+          "x": "recursive-9",
           "y": "",
           "a": "1",
           "b": "1"
         },
         "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
+          "W": "500006912",
+          "S": "500000000",
+          "C": "500000000",
+          "L": "2000064205",
+          "P": "500000000"
         }
       }
     }
