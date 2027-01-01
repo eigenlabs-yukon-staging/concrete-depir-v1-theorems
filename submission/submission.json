@@ -1,160 +1,183 @@
 {
-  "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
-  "claims": [
-    {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
-      "evidence": [
-        "proof.md",
-        "costs.py"
+ "version": 1,
+ "title": "Paired labels for Shared-ball multi-group finite-difference two-server PIR (theorem)",
+ "claims": [
+  {
+   "statement": "For the single parameter tuple (m, D, a, g) = (37, 13, 1, 32), k = 65536 and G = 4294967296, the two-server shared-ball multi-group finite-difference PIR scheme of proof.md is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md Theorem 1 and costs.py exactly.",
+   "evidence": [
+    "proof.md",
+    "costs.py"
+   ],
+   "structured": {
+    "version": "cdp1",
+    "rules": "rev6.4",
+    "size": "theorems",
+    "kind": "theorem",
+    "data": {
+     "family": "shared-ball-finite-differences",
+     "variant": "multi-group XOR cancellation, power-of-two groups, aligned 4 KiB records and direct paired labels",
+     "params": "(m, D, a, g) = (37, 13, 1, 32), k = 65536 and G = 4294967296",
+     "costs_sha256": "5526f01deaae578fceef88164c8a4d08cffe8a8effee455a4e4e93de7e9d124b",
+     "headline_point": {
+      "id": "sbfd_m37D13f2G2p32",
+      "n0": "1002745400299973561548800",
+      "s1": [
+       "38685626227668133590597632",
+       "24354182555238400",
+       "24354182555238400",
+       "798037853970051891200",
+       "798037853943158013952",
+       "478051189889701991969456128",
+       "158913789952",
+       "185807667200"
       ],
-      "structured": {
-        "version": "cdp1",
-        "rules": "rev6.4",
-        "size": "theorems",
-        "kind": "theorem",
-        "data": {
-          "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
-          "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
-            "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
-            ],
-            "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
-            ],
-            "gq": "1486",
-            "gr": "36307194",
-            "kc": "p",
-            "kp": "p"
-          },
-          "conversion": {
-            "kind": "pad",
-            "x": "m23D5",
-            "y": "",
-            "a": "1",
-            "b": "1"
-          },
-          "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
-          }
-        }
-      }
+      "s2": [
+       "38685626227668133590597632",
+       "24354182555238400",
+       "24354182555238400",
+       "798037853970051891200",
+       "798037853943158013952",
+       "478051189889701991969456128",
+       "158913789952",
+       "185807667200"
+      ],
+      "gq": "379854523951",
+      "gr": "557425902295",
+      "kc": "p",
+      "kp": "p"
+     },
+     "conversion": {
+      "kind": "pad",
+      "x": "sbfd_m37D13f2G2p32",
+      "y": "",
+      "a": "1",
+      "b": "1"
+     },
+     "exact_scores": {
+      "W": "1596075707913209905152",
+      "S": "38685626227668133590597632",
+      "C": "344721457152",
+      "L": "937280426246",
+      "P": "516736816117370125560053760"
+     }
     }
-  ],
-  "experiments": [
-    {
-      "id": "run_costs",
-      "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "mode": {
-            "type": "string",
-            "maxLength": 32,
-            "enum": [
-              "small_case_test",
-              "size"
-            ]
-          },
-          "k": {
-            "type": "integer",
-            "minimum": 9,
-            "maximum": 24
-          }
-        },
-        "required": [
-          "mode",
-          "k"
-        ],
-        "additionalProperties": false
-      },
-      "initial_inputs": [
-        {
-          "mode": "small_case_test",
-          "k": 9
-        },
-        {
-          "mode": "size",
-          "k": 9
-        }
+   }
+  }
+ ],
+ "experiments": [
+  {
+   "id": "run_costs",
+   "source": "costs.py",
+   "purpose": "Run small_case_test() and emit the native point and exact converted scores.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "mode": {
+      "type": "string",
+      "maxLength": 32,
+      "enum": [
+       "small_case_test",
+       "size",
+       "certify"
       ]
-    }
-  ],
-  "checks": [
+     },
+     "k": {
+      "type": "integer",
+      "minimum": 9,
+      "maximum": 24
+     },
+     "part": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 7
+     },
+     "parts": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+     }
+    },
+    "required": [
+     "mode",
+     "k",
+     "part",
+     "parts"
+    ],
+    "additionalProperties": false
+   },
+   "initial_inputs": [
     {
-      "check": "depir_point",
-      "inputs": {
-        "k": 9,
-        "pts": [
-          {
-            "id": "m23D5",
-            "n0": "1102610432",
-            "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
-            ],
-            "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
-            ],
-            "gq": "1486",
-            "gr": "36307194",
-            "kc": "p",
-            "kp": "p"
-          }
-        ],
-        "conversion": {
-          "kind": "pad",
-          "x": "m23D5",
-          "y": "",
-          "a": "1",
-          "b": "1"
-        },
-        "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
-        }
-      }
+     "mode": "small_case_test",
+     "k": 24,
+     "part": 0,
+     "parts": 1
+    },
+    {
+     "mode": "size",
+     "k": 24,
+     "part": 0,
+     "parts": 1
+    },
+    {
+     "mode": "certify",
+     "k": 24,
+     "part": 0,
+     "parts": 1
     }
-  ],
-  "prior_results": []
+   ]
+  }
+ ],
+ "checks": [
+  {
+   "check": "depir_point",
+   "inputs": {
+    "k": 24,
+    "pts": [
+     {
+      "id": "sbfd_m37D13f2G2p32",
+      "n0": "1002745400299973561548800",
+      "s1": [
+       "38685626227668133590597632",
+       "24354182555238400",
+       "24354182555238400",
+       "798037853970051891200",
+       "798037853943158013952",
+       "478051189889701991969456128",
+       "158913789952",
+       "185807667200"
+      ],
+      "s2": [
+       "38685626227668133590597632",
+       "24354182555238400",
+       "24354182555238400",
+       "798037853970051891200",
+       "798037853943158013952",
+       "478051189889701991969456128",
+       "158913789952",
+       "185807667200"
+      ],
+      "gq": "379854523951",
+      "gr": "557425902295",
+      "kc": "p",
+      "kp": "p"
+     }
+    ],
+    "conversion": {
+     "kind": "pad",
+     "x": "sbfd_m37D13f2G2p32",
+     "y": "",
+     "a": "1",
+     "b": "1"
+    },
+    "claimed_scores": {
+     "W": "1596075707913209905152",
+     "S": "38685626227668133590597632",
+     "C": "344721457152",
+     "L": "937280426246",
+     "P": "516736816117370125560053760"
+    }
+   }
+  }
+ ],
+ "prior_results": []
 }
