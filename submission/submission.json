@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "title": "Starter theorem (dev beta): Finite-difference two-server PIR (4 KiB records, odd degree 3 <= D <= m/2)",
+  "title": "Anchored block partitions at sixteen sizes",
   "claims": [
     {
-      "statement": "For every odd D with 3 <= D <= m/2, the two-server finite-difference scheme of proof.md (one 4 KiB record per evaluation point, w = 32768 copies) is perfectly correct and perfectly private, and its per-server quantities and client gate counts match proof.md section 0 and costs.py.",
+      "statement": "For each tuple in POINTS with b=15, the protocol has perfect correctness and perfect one-server privacy. All native quantities are the exact closed forms of that theorem at block width 32768.",
       "evidence": [
         "proof.md",
         "costs.py"
@@ -14,51 +14,51 @@
         "size": "theorems",
         "kind": "theorem",
         "data": {
-          "family": "finite-differences",
-          "variant": "fd-table-4KiB",
-          "params": "integer m, odd integer D, 3 <= D <= m/2, k = 32768",
-          "costs_sha256": "200dd6a9032225ddcfc536803858e793dc9aa6f5ea5b6c5fcd628e9ea6b87b70",
+          "family": "translated-partitions",
+          "variant": "anchored translations with raw corrections",
+          "params": "All tuples (k,t,a) in POINTS of costs.py, n=10^k and n0=t*2^(15+a). The first tuple supplies the checker instance.",
+          "costs_sha256": "d4bf0a78371e6d94af2ddf43f217cc2879f34f199a1fbb366f15578e6c3d534f",
           "headline_point": {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "rows9",
+            "n0": "1006632960",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1006632960",
+              "30720",
+              "30720",
+              "1006632960",
+              "989856275",
+              "0",
+              "531",
+              "16777216"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1006632960",
+              "60",
+              "60",
+              "1966080",
+              "0",
+              "0",
+              "540",
+              "1966080"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "2267",
+            "gr": "37553205",
             "kc": "p",
             "kp": "p"
           },
           "conversion": {
             "kind": "pad",
-            "x": "m23D5",
+            "x": "rows9",
             "y": "",
             "a": "1",
             "b": "1"
           },
           "exact_scores": {
-            "W": "9076759",
-            "S": "274877906944",
-            "C": "9076759",
-            "L": "36308680",
-            "P": "1641968041984"
+            "W": "1996489235",
+            "S": "1006632960",
+            "C": "16777747",
+            "L": "37555472",
+            "P": "1006632960"
           }
         }
       }
@@ -66,40 +66,32 @@
   ],
   "experiments": [
     {
-      "id": "run_costs",
+      "id": "verify_costs",
       "source": "costs.py",
-      "purpose": "Run starter small_case_test() and emit declared native points in the Docker sandbox.",
+      "purpose": "Evaluate all listed native costs and test the circuits and substitutions on small cases.",
       "input_schema": {
         "type": "object",
         "properties": {
           "mode": {
             "type": "string",
-            "maxLength": 32,
             "enum": [
-              "small_case_test",
-              "size"
-            ]
-          },
-          "k": {
-            "type": "integer",
-            "minimum": 9,
-            "maximum": 24
+              "size",
+              "small_case_test"
+            ],
+            "maxLength": 24
           }
         },
         "required": [
-          "mode",
-          "k"
+          "mode"
         ],
         "additionalProperties": false
       },
       "initial_inputs": [
         {
-          "mode": "small_case_test",
-          "k": 9
+          "mode": "size"
         },
         {
-          "mode": "size",
-          "k": 9
+          "mode": "small_case_test"
         }
       ]
     }
@@ -111,47 +103,47 @@
         "k": 9,
         "pts": [
           {
-            "id": "m23D5",
-            "n0": "1102610432",
+            "id": "rows9",
+            "n0": "1006632960",
             "s1": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1006632960",
+              "30720",
+              "30720",
+              "1006632960",
+              "989856275",
+              "0",
+              "531",
+              "16777216"
             ],
             "s2": [
-              "274877906944",
-              "277",
-              "277",
-              "9076736",
-              "23",
-              "1367090135040",
-              "23",
-              "9076736"
+              "1006632960",
+              "60",
+              "60",
+              "1966080",
+              "0",
+              "0",
+              "540",
+              "1966080"
             ],
-            "gq": "1486",
-            "gr": "36307194",
+            "gq": "2267",
+            "gr": "37553205",
             "kc": "p",
             "kp": "p"
           }
         ],
         "conversion": {
           "kind": "pad",
-          "x": "m23D5",
+          "x": "rows9",
           "y": "",
           "a": "1",
           "b": "1"
         },
         "claimed_scores": {
-          "W": "9076759",
-          "S": "274877906944",
-          "C": "9076759",
-          "L": "36308680",
-          "P": "1641968041984"
+          "W": "1996489235",
+          "S": "1006632960",
+          "C": "16777747",
+          "L": "37555472",
+          "P": "1006632960"
         }
       }
     }
