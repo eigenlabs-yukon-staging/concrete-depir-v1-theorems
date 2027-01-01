@@ -1,876 +1,348 @@
-"""Cost script of the starter submission: finite differences with 4 KiB records (rules.md revision 6.4).
-
-Standard library only, exact integers, deterministic. It evaluates exactly the expressions of the cost theorem in
-proof.md (§5) and lists the native points of the submission. G_Q is a procedure-defined count (rules §3, §8): the
-gates of the query circuit that build_query constructs. small_case_test() evaluates that same circuit on every input
-at small parameters against a direct computation of what proof.md §4.3 says it computes.
-
-Parameters: m (number of variables), D (odd degree, 3 <= D <= m/2), k = w = 32768 copies.
-    r = (D - 1) / 2,  V(m, r) = sum_{s <= r} C(m, s)
-    n0 = w C(m, D)
-    per server (both identical):
-      S = w 2^m,  R = B = V(m, r),  U = w V(m, r),  GA = m,  GP = w Z(m, D),  Cq = m,  Ca = w V(m, r)
-    client:
-      GQ = Q(m, D)                                       (index unranking plus m XORs, §4.3; counted by build_query)
-      GR = sum_{s=2..r} C(m, s) + w (4 V(m, r) - 3) + 3 (w - 1)
-    errors: perfect correctness, perfect privacy.
-"""
-from itertools import combinations
-from math import comb
-
-W = 32768
-
-def V(m, r):
-    return sum(comb(m, s) for s in range(r + 1)) if r >= 0 else 0
-
-
-def Z(m, D):
-    """Gates of the subset zeta transform from the degree-D layer (§4.1)."""
-    return sum(comb(m - p - 1, t - 1) * (2 ** p - V(p, D - t))
-               for p in range(m) for t in range(1, min(D, m - p) + 1))
-
-
-# ----------------------------------------------------------------------------- query circuit, counted exactly
-# Gate-level builder (identical to the challenge's reference builder): any function of at most two input bits
-# costs 1; wires, fan-out and constants are free; constants are folded and identical gates merged.
-ZERO, ONE = -1, -2          # constant nodes
-
-
-class Circuit:
-    def __init__(self):
-        self.nodes = []          # ("in",) or ("g", table, a, b) or ("not", a)
-        self.memo = {}
-        self.inputs = []
-
-    # ----- construction -------------------------------------------------------------------------------
-    def input(self):
-        self.nodes.append(("in",))
-        idx = len(self.nodes) - 1
-        self.inputs.append(idx)
-        return idx
-
-    def NOT(self, a):
-        if a == ZERO:
-            return ONE
-        if a == ONE:
-            return ZERO
-        node = self.nodes[a]
-        if node[0] == "not":
-            return node[1]
-        key = ("not", a)
-        if key not in self.memo:
-            self.nodes.append(key)
-            self.memo[key] = len(self.nodes) - 1
-        return self.memo[key]
-
-    def gate(self, table, a, b):
-        """table: 4-bit integer, bit (2*x + y) is f(x, y)."""
-        f = lambda x, y: (table >> (2 * x + y)) & 1
-        consts = {ZERO: 0, ONE: 1}
-        if a in consts and b in consts:
-            return ONE if f(consts[a], consts[b]) else ZERO
-        if a in consts or b in consts:                  # reduce to a function of one wire
-            if a in consts:
-                x = consts[a]; g0, g1 = f(x, 0), f(x, 1); w = b
-            else:
-                y = consts[b]; g0, g1 = f(0, y), f(1, y); w = a
-            if g0 == g1:
-                return ONE if g0 else ZERO
-            return w if (g0, g1) == (0, 1) else self.NOT(w)
-        if a == b:
-            g0, g1 = f(0, 0), f(1, 1)
-            if g0 == g1:
-                return ONE if g0 else ZERO
-            return a if (g0, g1) == (0, 1) else self.NOT(a)
-        na, nb = self.nodes[a], self.nodes[b]
-        if (na[0] == "not" and na[1] == b) or (nb[0] == "not" and nb[1] == a):
-            if na[0] == "not" and na[1] == b:
-                w, g0, g1 = b, f(1, 0), f(0, 1)        # a = NOT x, b = x
-            else:
-                w, g0, g1 = a, f(0, 1), f(1, 0)        # a = x, b = NOT x
-            if g0 == g1:
-                return ONE if g0 else ZERO
-            return w if (g0, g1) == (0, 1) else self.NOT(w)
-        if a > b:                                       # canonical order: swap arguments
-            a, b = b, a
-            table = sum(((table >> (2 * y + x)) & 1) << (2 * x + y) for x in (0, 1) for y in (0, 1))
-        if table in (0b1100, 0b0011, 0b1010, 0b0101):   # depends on one argument only
-            if table == 0b1100: return a                          # f = x
-            if table == 0b0011: return self.NOT(a)
-            if table == 0b1010: return b
-            return self.NOT(b)
-        if table == 0:
-            return ZERO
-        if table == 0b1111:
-            return ONE
-        key = ("g", table, a, b)
-        if key not in self.memo:
-            self.nodes.append(key)
-            self.memo[key] = len(self.nodes) - 1
-        return self.memo[key]
-
-    def AND(self, a, b): return self.gate(0b1000, a, b)
-    def OR(self, a, b): return self.gate(0b1110, a, b)
-    def XOR(self, a, b): return self.gate(0b0110, a, b)
-    def XNOR(self, a, b): return self.gate(0b1001, a, b)
-
-    def MUX(self, s, a, b):
-        """s ? b : a, as a XOR (s AND (a XOR b)): 3 gates."""
-        return self.XOR(a, self.AND(s, self.XOR(a, b)))
-
-    # ----- measurement ----------------------------------------------------------------------------------
-    def size(self, outputs):
-        """Gates reachable from the outputs (unused gates are not part of the circuit)."""
-        seen, stack = set(), [o for o in outputs if o >= 0]
-        while stack:
-            v = stack.pop()
-            if v in seen:
-                continue
-            seen.add(v)
-            node = self.nodes[v]
-            if node[0] == "g":
-                stack += [u for u in node[2:] if u >= 0]
-            elif node[0] == "not":
-                if node[1] >= 0:
-                    stack.append(node[1])
-        return sum(1 for v in seen if self.nodes[v][0] != "in")
-
-    def evaluate(self, values, outputs):
-        val = {ZERO: 0, ONE: 1}
-        for idx, v in zip(self.inputs, values):
-            val[idx] = v
-        for i, node in enumerate(self.nodes):
-            if node[0] == "g":
-                val[i] = (node[1] >> (2 * val[node[2]] + val[node[3]])) & 1
-            elif node[0] == "not":
-                val[i] = 1 - val[node[1]]
-        return [val[o] for o in outputs]
-
-
-def bits_of(value, width):
-    return [(value >> p) & 1 for p in range(width)]          # least significant first
-
-
-def from_bits(bits):
-    return sum(b << p for p, b in enumerate(bits))
-
-
-def add_constant(c, x, const, width):
-    """x (list of wires, LSB first) + const mod 2^width; returns (sum wires, carry out wire)."""
-    carry, out = ZERO, []
-    for p in range(width):
-        k = (const >> p) & 1
-        xp = x[p] if p < len(x) else ZERO
-        if k == 0:
-            out.append(c.XOR(xp, carry)); carry = c.AND(xp, carry)
-        else:
-            out.append(c.XNOR(xp, carry)); carry = c.OR(xp, carry)
-    return out, carry
-
-
-
-IV_CAP = 8
-BLOCK_CAP = 4
-
-
-def _max_masked_on_interval(a, b, clear_mask):
-    """Exact maximum of (x & ~clear_mask) over all integers x in [a, b]."""
-    if clear_mask == 0:
-        return b
-    best = b & ~clear_mask
-    for k in range(b.bit_length() - 1, -1, -1):
-        if (b >> k) & 1:
-            cand = (b & ~((1 << (k + 1)) - 1)) | ((1 << k) - 1)
-            if cand >= a:
-                v = cand & ~clear_mask
-                if v > best:
-                    best = v
-    return best
-
-
-def _check_multistep_r4b(p, t, j, const, cap_t):
-    """True iff for every s in [const, cap_t) with carry c_{j-1} == 0, shifting y = s - const by +2^j
-    preserves every downstream comparison [y_k >= C(p - k, t - k)] = 1 and every y_k mod 2^j until
-    bit j is dropped (rem_w <= j or state t = 0 is reached)."""
-    low = const & ((1 << j) - 1)
-    if low == 0:
-        return False
-    s_min = (const & ~((1 << j) - 1)) + (1 << j)
-    if s_min + (1 << j) < cap_t:
-        return False
-    lo = s_min - const
-    hi = min(cap_t - 1, s_min + low - 1) - const
-    if hi >= (1 << j):
-        return False
-    pp, tt = p - 1, t - 1
-    while tt >= 1 and pp >= 0:
-        c_next = comb(pp, tt)
-        if lo < c_next or hi >= (1 << j):
-            return False
-        if tt == 1:
-            return True
-        rc_next = comb(pp, tt - 1)
-        rw_next = max(1, (rc_next - 1).bit_length()) if rc_next > 1 else 0
-        if rw_next <= j:
-            return True
-        lo -= c_next
-        hi -= c_next
-        pp -= 1
-        tt -= 1
-    return False
-
-
-def build_unrank(c, s_wires, m, D, _trace_out=None, _branch_counts=None):
-    """Uniform structural circuit for unrank_subset at every (m, D) (no size-capped pruning).
-
-    Maintains physical state flags T ONLY for t in {1..D} (no dead tau_0 gate) together with a sound
-    per-true-state interval over-approximation `bus_iv[t*]` (t* in {0..D}) and exact pending Rule-4b
-    shift set `pending_shifts[t*]` (with at most one active shift per path: Rule 3 is gated on
-    `not pending_shifts.get(t)`, while Rule 4b at `(p, t, j)` is eligible iff every pending shift
-    `j1 in pending_shifts[t]` satisfies either `j1 >= rem_w and j < j1` or `j1 == j and carries[j][1] == 1`),
-    satisfying the whole-range simulation invariant (I1)-(I3) of proof.md §4.3.
-    """
-    ZERO_L, ONE_L = (ZERO, 0), (ZERO, 1)
-
-    def _hit(name):
-        if _branch_counts is not None:
-            _branch_counts[name] = _branch_counts.get(name, 0) + 1
-
-    def merge_iv_c(iv):
-        if not iv:
-            return []
-        iv = sorted(iv)
-        out = [list(iv[0])]
-        for a, b in iv[1:]:
-            if a <= out[-1][1] + 1:
-                if b > out[-1][1]:
-                    out[-1][1] = b
-            else:
-                out.append([a, b])
-        res = [(a, b) for a, b in out]
-        if len(res) > IV_CAP:
-            _hit("iv_hull_collapse")
-            return [(res[0][0], res[-1][1])]
-        return res
-
-    def mod_iv_c(iv, mod):
-        out = []
-        for a, b in iv:
-            if b - a + 1 >= mod:
-                return [(0, mod - 1)]
-            ra, rb = a % mod, b % mod
-            if ra <= rb:
-                out.append((ra, rb))
-            else:
-                out.append((ra, mod - 1))
-                out.append((0, rb))
-        return merge_iv_c(out)
-
-    def split_blocks_c(iv, width, fn):
-        out = []
-        step = 1 << width
-        for a, b in iv:
-            k, ke = a >> width, b >> width
-            if ke - k > BLOCK_CAP:
-                _hit("block_hull_collapse")
-                out.append((k << width, ((ke + 1) << width) - 1))
-                continue
-            while k <= ke:
-                off = k << width
-                out.extend(fn(off, max(a - off, 0), min(b - off, step - 1)))
-                k += 1
-        return merge_iv_c(out)
-
-    def lgate(table, a, b, allow_neg_out=True):
-        wa, na = a
-        wb, nb = b
-        if na:
-            table = sum(((table >> (2 * (1 - x) + y)) & 1) << (2 * x + y) for x in (0, 1) for y in (0, 1))
-        if nb:
-            table = sum(((table >> (2 * x + (1 - y))) & 1) << (2 * x + y) for x in (0, 1) for y in (0, 1))
-        if wa == ZERO and wb == ZERO:
-            return ONE_L if (table & 1) else ZERO_L
-        if wa == ZERO:
-            g0, g1 = table & 1, (table >> 1) & 1
-            return (ONE_L if g0 else ZERO_L) if g0 == g1 else ((wb, 0) if (g0, g1) == (0, 1) else (wb, 1))
-        if wb == ZERO:
-            g0, g1 = table & 1, (table >> 2) & 1
-            return (ONE_L if g0 else ZERO_L) if g0 == g1 else ((wa, 0) if (g0, g1) == (0, 1) else (wa, 1))
-        if wa == wb:
-            g0, g1 = table & 1, (table >> 3) & 1
-            return (ONE_L if g0 else ZERO_L) if g0 == g1 else ((wa, 0) if (g0, g1) == (0, 1) else (wa, 1))
-        if wa > wb:
-            wa, wb = wb, wa
-            table = sum(((table >> (2 * y + x)) & 1) << (2 * x + y) for x in (0, 1) for y in (0, 1))
-        if table == 0:
-            return ZERO_L
-        if table == 15:
-            return ONE_L
-        if table == 0b1100:
-            return (wa, 0)
-        if table == 0b0011:
-            return (wa, 1)
-        if table == 0b1010:
-            return (wb, 0)
-        if table == 0b0101:
-            return (wb, 1)
-        if allow_neg_out and (table & 1):
-            return (c.gate(table ^ 15, wa, wb), 1)
-        return (c.gate(table, wa, wb), 0)
-
-    T = {D: ONE_L}
-    bus_iv = {D: [(0, comb(m, D) - 1)]}
-    r4b_msb_only = {}
-    pending_shifts = {D: frozenset()}
-    r5b_fired = False
-    s = [(w, 0) for w in s_wires]
-    member_lits = [ZERO_L] * m
-
-    for p in range(m - 1, -1, -1):
-        max_cap = max(comb(p + 1, t) for t in T)
-        w_s = max(1, (max_cap - 1).bit_length()) if max_cap > 1 else 0
-        s = s[:w_s]
-        bus_iv = ({t: mod_iv_c(iv, 1 << w_s) for t, iv in bus_iv.items() if t == 0 or t in T}
-                  if w_s > 0 else {t: [(0, 0)] for t in bus_iv if t == 0 or t in T})
-
-        if _trace_out is not None:
-            _trace_out.append((p, dict(T), list(s), {k: list(v) for k, v in bus_iv.items()},
-                               dict(r4b_msb_only), dict(pending_shifts), r5b_fired, w_s))
-
-        incs, inc_unguarded, new_s_terms = {}, {}, []
-        for t, Tt in T.items():
-            if Tt == ZERO_L:
-                continue
-            const = comb(p, t)
-            if const == 0:
-                _hit("const_zero")
-                incs[t] = Tt
-                inc_unguarded[t] = False
-                continue
-            cap_t = comb(p + 1, t)
-            if const >= cap_t:
-                continue
-            w_t = min(len(s), max(1, (cap_t - 1).bit_length()))
-            rem_cap = comb(p, t - 1)
-            rem_w = max(1, (rem_cap - 1).bit_length()) if rem_cap > 1 else 0
-            neg = (1 << (w_t + 1)) - const
-
-            only_msb_ge = (t in r4b_msb_only and r4b_msb_only[t] == (w_t - 1, const))
-            if only_msb_ge:
-                _hit("rule3_only_msb_ge")
-            has_pend_t = bool(pending_shifts.get(t))
-            carry, carries, skipped_mask = ZERO_L, [], 0
-            for j in range(w_t):
-                kb = (neg >> j) & 1
-                carries.append((carry, kb))
-                if only_msb_ge and j >= rem_w:
-                    if j == w_t - 1:
-                        carry = s[w_t - 1]
-                    continue
-                if not has_pend_t and kb == 1 and ((const >> j) & 1) == 0 and j >= rem_w:
-                    hi_prefix = const & ~((1 << (j + 1)) - 1)
-                    if (hi_prefix | (1 << j)) >= cap_t:
-                        skipped_mask |= 1 << j
-                        _hit("rule3_cap_prefix_skip")
-                        continue
-                _hit("carry_kb1" if kb else "carry_kb0")
-                carry = lgate(0b1110, s[j], carry) if kb else lgate(0b1000, s[j], carry)
-
-            can_omit = True
-            mod_wt = 1 << w_t
-            for t2, iv_raw in bus_iv.items():
-                if t2 == t:
-                    continue
-                iv2 = mod_iv_c(iv_raw, mod_wt)
-                if only_msb_ge:
-                    if max((b_v for _, b_v in iv2), default=-1) < (1 << (w_t - 1)):
-                        continue
-                else:
-                    if max((_max_masked_on_interval(a, b_v, skipped_mask) for a, b_v in iv2), default=-1) < const:
-                        continue
-                if t == 1 and t2 > 0:
-                    const2 = comb(p, t2)
-                    if const2 == 0 or (const2 <= const and min(len(s), max(1, (comb(p + 1, t2) - 1).bit_length())) >= w_t):
-                        _hit("rule5_t1_dom")
-                        continue
-                can_omit = False
-                break
-            _hit("rule5_unguarded" if can_omit else "rule5_guarded")
-            inc = carry if can_omit else lgate(0b1000, Tt, carry)
-            incs[t] = inc
-            inc_unguarded[t] = can_omit
-            if t == 1:
-                _hit("rule1_skip_t1")
-            else:
-                _hit("rule2_trim_rem_w")
-                new_s_terms.append((t, const, cap_t, inc, carries, w_t, rem_w))
-        if not incs:
-            continue
-        inc_list = list(incs.values())
-        inc_any = ZERO_L
-        for idx_i, inc in enumerate(inc_list):
-            inc_any = lgate(0b1110, inc_any, inc, allow_neg_out=(idx_i < len(inc_list) - 1))
-        member_lits[p] = inc_any
-
-        r4_fold, r4b_applied = set(), {}
-        for t, const, cap_t, inc, carries, w_t, rem_w in new_s_terms:
-            pend_cur = pending_shifts.get(t, frozenset())
-            for j in range(min(w_t, rem_w)):
-                if any(not ((j1 >= rem_w and j < j1) or (j1 == j and carries[j][1] == 1)) for j1 in pend_cur):
-                    _hit("rule4b_pend_skip")
-                    continue
-                if carries[j][0] != ZERO_L and _check_multistep_r4b(p, t, j, const, cap_t):
-                    r4_fold.add((t, j))
-                    rc1 = comb(p - 1, t - 2)
-                    rw1 = max(1, (rc1 - 1).bit_length()) if rc1 > 1 else 0
-                    kb_j = carries[j][1]
-                    _hit(f"rule4b_{'1step' if (t - 1 == 1 or rw1 <= j) else 'multistep'}_kb{kb_j}")
-                    if j == rem_w - 1:
-                        s_min = (const & ~((1 << j) - 1)) + (1 << j)
-                        r4b_applied[t] = (j, s_min - const)
-
-        newT, new_bus_iv, new_msb, new_pend = {}, {}, {}, {}
-        if 0 in bus_iv or 1 in incs:
-            iv0 = list(bus_iv.get(0, []))
-            if 1 in incs and 1 in bus_iv:
-                w_1 = max(1, (comb(p + 1, 1) - 1).bit_length()) if comb(p + 1, 1) > 1 else 0
-                iv0.extend(split_blocks_c(
-                    bus_iv[1], w_1,
-                    lambda off, lo, hi, pv=p: [(off + pv, off + pv)] if lo <= pv <= hi else [],
-                ))
-            if iv0:
-                new_bus_iv[0] = merge_iv_c(iv0)
-                new_pend[0] = frozenset()
-
-        for t in (set(T) | {t - 1 for t in incs}) - {0}:
-            stay = T.get(t, ZERO_L)
-            is_final_m0 = (p == 1 and t == 1)
-            inc_above = incs.get(t + 1, ZERO_L)
-            skip_or_above = False
-            if t in incs:
-                if t == 1 and 0 not in bus_iv and p <= 4:
-                    stay = (incs[1][0], 1 - incs[1][1])
-                    r5b_fired = True
-                    _hit("rule5b_stay1")
-                    if not inc_unguarded.get(1, False):
-                        skip_or_above = True
-                        _hit("rule5b_skip_or_above")
-                else:
-                    if is_final_m0 and r5b_fired:
-                        skip_or_above = True
-                        _hit("rule5b_final_p1")
-                    stay = lgate(0b0100, stay, incs[t],
-                                 allow_neg_out=not (is_final_m0 and (inc_above == ZERO_L or skip_or_above)))
-            newT[t] = stay if skip_or_above else lgate(0b1110, stay, inc_above, allow_neg_out=not is_final_m0)
-
-            if newT[t] != ZERO_L:
-                iv_list, pend_t = [], set()
-                has_true_stay = (t in bus_iv and comb(p, t) > 0)
-                if has_true_stay:
-                    const_s, cap_s = comb(p, t), comb(p + 1, t)
-                    w_s_t = max(1, (cap_s - 1).bit_length()) if cap_s > 1 else 0
-                    iv_list.extend(split_blocks_c(
-                        bus_iv[t], w_s_t,
-                        lambda off, lo, hi, cs=const_s: [(off + lo, off + min(hi, cs - 1))] if lo <= cs - 1 else [],
-                    ))
-                has_true_above = ((t + 1) in bus_iv and (t + 1) in incs)
-                if has_true_above:
-                    const_ab, cap_ab, rem_ab = comb(p, t + 1), comb(p + 1, t + 1), comb(p, t)
-                    rem_w_ab = max(1, (rem_ab - 1).bit_length()) if rem_ab > 1 else 0
-                    w_ab = max(1, (cap_ab - 1).bit_length()) if cap_ab > 1 else 0
-                    shifts_in = {j for tt, j in r4_fold if tt == t + 1 and j < rem_w_ab}
-                    shifts_in |= {j for j in pending_shifts.get(t + 1, ()) if j < rem_w_ab}
-                    pend_t |= shifts_in
-                    hi_cap = ((1 << w_ab) - 1) if pending_shifts.get(t + 1) else (cap_ab - 1)
-                    step_r = 1 << rem_w_ab
-
-                    def _shift_blk(off_r, rlo, rhi, cab=const_ab, sr=step_r, sh=shifts_in):
-                        ylo, yhi = (rlo - cab) & (sr - 1), (rhi - cab) & (sr - 1)
-                        if (rhi - rlo) >= sr or ylo > yhi:
-                            return [(off_r, off_r + sr - 1)]
-                        res_r = [(off_r + ylo, off_r + yhi)]
-                        for sj in sh:
-                            res_r.append((off_r + min(sr - 1, ylo + (1 << sj)),
-                                          off_r + min(sr - 1, yhi + (1 << sj))))
-                        return res_r
-
-                    def _sub_top(off, lo, hi, cab=const_ab, hcap=hi_cap, rw=rem_w_ab, sfn=_shift_blk):
-                        slo, shi = max(lo, cab), min(hi, hcap)
-                        if slo > shi:
-                            return []
-                        return [(off + a_r, off + b_r) for a_r, b_r in split_blocks_c([(slo, shi)], rw, sfn)]
-
-                    iv_list.extend(split_blocks_c(bus_iv[t + 1], w_ab, _sub_top))
-                new_bus_iv[t] = merge_iv_c(iv_list)
-                new_pend[t] = frozenset(pend_t)
-                if has_true_above and not has_true_stay and (t + 1) in r4b_applied and not pending_shifts.get(t + 1):
-                    new_msb[t] = r4b_applied[t + 1]
-
-        T = {t: v for t, v in newT.items() if v != ZERO_L}
-        bus_iv, r4b_msb_only, pending_shifts = new_bus_iv, new_msb, new_pend
-        if not T or p == 0:
-            continue
-        next_cap = max(comb(p, t) for t in T)
-        next_w = max(1, (next_cap - 1).bit_length()) if next_cap > 1 else 0
-        s = s[:next_w]
-        for t, const, cap_t, inc, carries, w_t, rem_w in new_s_terms:
-            ns = list(s)
-            for j in range(min(next_w, w_t, rem_w)):
-                cy, kb = carries[j]
-                if (t, j) in r4_fold:
-                    if kb == 0:
-                        ns[j] = lgate(0b0110, ns[j], inc)
-                    continue
-                _hit("rule4_normal_kb1" if kb else "rule4_normal_kb0")
-                flip = lgate(0b0100 if kb else 0b1000, inc, cy)
-                ns[j] = lgate(0b0110, ns[j], flip)
-            s = ns
-    return [w_id if neg == 0 else c.NOT(w_id) for w_id, neg in member_lits]
-
-def build_query(m, D):
-    """The query circuit of proof.md §4.3: inputs the rank s (b = ceil(log2 C(m, D)) wires, least significant first)
-    and the mask z (m wires); outputs v = 1_S (m wires) and q2 = z XOR v (m wires).
-    Returns (circuit, s wires, z wires, v outputs, q2 outputs)."""
-    c = Circuit()
-    width = max(1, (comb(m, D) - 1).bit_length())
-    s = [c.input() for _ in range(width)]
-    z = [c.input() for _ in range(m)]
-    v = build_unrank(c, s, m, D)
-    q2 = [
-        c.XNOR(zj, c.nodes[vj][1]) if (vj >= 0 and c.nodes[vj][0] == "not") else c.XOR(zj, vj)
-        for zj, vj in zip(z, v)
-    ]
-    return c, s, z, v, q2
-
-
-_Q = {}
-
-
-def Q(m, D):
-    """GQ: the number of gates of build_query(m, D) that feed an output (§4.3)."""
-    if (m, D) not in _Q:
-        c, _, _, v, q2 = build_query(m, D)
-        _Q[(m, D)] = c.size(q2 + v)
-    return _Q[(m, D)]
-
-
-# ----------------------------------------------------------------------------- small-case test (rules §8.5)
-def _slice(table, x, y, mask):
-    """A two-input gate applied to bit-sliced values: bit j of each integer is the wire's value on input j."""
-    out = 0
-    if table & 1:
-        out |= ~x & ~y
-    if table & 2:
-        out |= ~x & y
-    if table & 4:
-        out |= x & ~y
-    if table & 8:
-        out |= x & y
-    return out & mask
-
-
-def evaluate_sliced(c, columns, outputs):
-    """Evaluate the built circuit on many inputs at once; columns[i] is the bit-sliced value of input wire i."""
-    count = max(column.bit_length() for column in columns) if columns else 0
-    mask = (1 << count) - 1 if count else 0
-    val = {ZERO: 0, ONE: -1}
-    for wire, column in zip(c.inputs, columns):
-        val[wire] = column
-    for i, node in enumerate(c.nodes):
-        if node[0] == "g":
-            val[i] = _slice(node[1], val[node[2]] & mask, val[node[3]] & mask, mask)
-        elif node[0] == "not":
-            val[i] = ~val[node[1]] & mask
-    return [val[o] & mask for o in outputs], mask
-
-
-def colex_subsets(m, D):
-    """All D-subsets of {0..m-1} in colex order, enumerated directly (not by the circuit's greedy rule)."""
-    return sorted(combinations(range(m), D), key=lambda S: tuple(reversed(S)))
-
-
-# Exhaustive small cases (every rank s in [0, C(m, D)) AND every mask z in {0, 1}^m is evaluated):
-# covers 100% of construction lines/branches of build_unrank used across all 31 listed points, including
-# multi-step Rule 4b ((14, 7)) and interval/block hull collapses ((15, 3)).
-SMALL_CASES = [(6, 3), (7, 3), (8, 3), (9, 3), (10, 3), (10, 5), (11, 3), (11, 5), (14, 7), (15, 3)]
-
-# Supplementary high-degree / launch-scale functional checks (not claimed for §8.5 branch coverage).
-REGIME_CASES = [(16, 5), (18, 9), (20, 7), (23, 5), (27, 11), (40, 17), (46, 13), (65, 29), (74, 25)]
-
-
-def _rep_bits(val, width, times):
-    """Tile a `width`-bit integer `val` `times` times by binary doubling."""
-    res, cur, cur_w, n = 0, val, width, times
-    while n:
-        if n & 1:
-            res = (res << cur_w) | cur
-        n >>= 1
-        if n:
-            cur = (cur << cur_w) | cur
-            cur_w <<= 1
-    return res
-
-
-def check_unrank_invariant(m, D):
-    """Mechanically verify the whole-range simulation invariant (I1)-(I3) of proof.md §4.3
-    on EVERY valid rank s in [0, C(m, D)) and EVERY step p = m - 1 .. 0 of build_unrank(m, D)."""
-    cap = comb(m, D)
-    c = Circuit()
-    width = max(1, (cap - 1).bit_length())
-    s_wires = [c.input() for _ in range(width)]
-    snaps = []
-    _ = build_unrank(c, s_wires, m, D, _trace_out=snaps)
-    mk = (1 << cap) - 1
-    val = {ZERO: 0, ONE: mk}
-    for bi, w in enumerate(s_wires):
-        val[w] = int("".join("1" if (rk >> bi) & 1 else "0" for rk in range(cap - 1, -1, -1)), 2)
-    for idx_n, nd in enumerate(c.nodes):
-        if nd[0] == "g":
-            val[idx_n] = _slice(nd[1], val[nd[2]], val[nd[3]], mk)
-        elif nd[0] == "not":
-            val[idx_n] = (~val[nd[1]]) & mk
-
-    cur_t = [D] * cap
-    cur_r = list(range(cap))
-    for p, T_snap, s_snap, iv_snap, msb_snap, pend_snap, r5b_snap, w_s in snaps:
-        t_cols = {tf: (val[w] ^ (mk if ng else 0)) for tf, (w, ng) in T_snap.items()}
-        s_cols = [(val[w] ^ (mk if ng else 0)) for w, ng in s_snap]
-        for rk in range(cap):
-            ts, rs = cur_t[rk], cur_r[rk]
-            # (I1) State flags: exact one-hot for all t >= 2, and for t = 1 unless Rule 5b fired (m, D in {(6,3),(7,3)})
-            for tf, col in t_cols.items():
-                got = (col >> rk) & 1
-                if tf >= 2 or not r5b_snap:
-                    assert got == (1 if ts == tf else 0), ("I1", m, D, rk, p, tf, ts, got)
-                else:
-                    if ts == 1:
-                        assert got == 1, ("I1-r5b-1", m, D, rk, p)
-                    elif ts == 0:
-                        assert got == 0, ("I1-r5b-0", m, D, rk, p)
-                    elif rs < p:
-                        assert got == 1, ("I1-r5b-hi", m, D, rk, p, ts, rs)
-            # (I3) Physical bus value lies in sound true-state interval set bus_iv[ts]
-            s_bus = sum(((s_cols[bi] >> rk) & 1) << bi for bi in range(w_s))
-            assert ts in iv_snap and any(a <= s_bus <= bv for a, bv in iv_snap[ts]), (
-                "I3", m, D, rk, p, ts, rs, s_bus, iv_snap.get(ts)
-            )
-            # (I2) Low w_{ts} bits equal exact residual rs or Rule-4b shifted rs + 2^j (with shift j in pend_snap[ts])
-            if ts >= 1:
-                w_ts = min(w_s, max(1, (comb(p + 1, ts) - 1).bit_length()))
-                s_lo = s_bus & ((1 << w_ts) - 1)
-                if s_lo != rs:
-                    diff = s_lo - rs
-                    assert diff > 0 and (diff & (diff - 1)) == 0, ("I2-pow2", m, D, rk, p, ts, rs, s_lo)
-                    j_sh = diff.bit_length() - 1
-                    assert j_sh in pend_snap.get(ts, ()), ("I2-pend", m, D, rk, p, ts, j_sh, pend_snap.get(ts))
-                    assert rs >= comb(p, ts) and rs < diff, ("I2-contract", m, D, rk, p, ts, rs, s_lo)
-                if ts in msb_snap and msb_snap[ts] == (w_ts - 1, comb(p, ts)):
-                    assert ((s_lo >> (w_ts - 1)) & 1) == (1 if rs >= comb(p, ts) else 0), ("I2-msb", m, D, rk, p, ts)
-                c_pt = comb(p, ts)
-                if rs >= c_pt:
-                    cur_r[rk] = rs - c_pt
-                    cur_t[rk] = ts - 1
-    return cap * len(snaps)
-
-
-def branch_coverage_report(cases=SMALL_CASES, target_params=None):
-    """Return a deterministic per-branch coverage report over the exhaustive `cases` alone vs `target_params`
-    (defaulting to `PARAMS`): for each branch in `build_unrank`, records which exhaustive cases fire it,
-    total firings in `cases`, and total firings in `target_params`. Asserts 0 uncovered branches."""
-    if target_params is None:
-        target_params = PARAMS
-    per_branch_exh = {}
-    per_branch_cases = {}
-    for m, D in cases:
-        bc = {}
-        c = Circuit()
-        sw = [c.input() for _ in range(max(1, (comb(m, D) - 1).bit_length()))]
-        build_unrank(c, sw, m, D, _branch_counts=bc)
-        for name, cnt in bc.items():
-            per_branch_exh[name] = per_branch_exh.get(name, 0) + cnt
-            per_branch_cases.setdefault(name, []).append(((m, D), cnt))
-    per_branch_par = {}
-    for m, D in target_params:
-        bc = {}
-        c = Circuit()
-        sw = [c.input() for _ in range(max(1, (comb(m, D) - 1).bit_length()))]
-        build_unrank(c, sw, m, D, _branch_counts=bc)
-        for name, cnt in bc.items():
-            per_branch_par[name] = per_branch_par.get(name, 0) + cnt
-    missing = sorted(set(per_branch_par) - set(per_branch_exh))
-    assert not missing, ("uncovered_branches_in_PARAMS", missing)
-    rows = []
-    for name in sorted(set(per_branch_exh) | set(per_branch_par)):
-        rows.append({
-            "branch": name,
-            "exhaustive_firings": per_branch_exh.get(name, 0),
-            "params_firings": per_branch_par.get(name, 0),
-            "exhaustive_cases": per_branch_cases.get(name, []),
-        })
-    return rows
-
-
-def small_case_test(cases=SMALL_CASES, regime_cases=None, verbose=False):
-    """Exhaustively verify every (m, D) in `cases`:
-      1. Mechanically checks the simulation invariant (I1)-(I3) of proof.md §4.3 on every rank s < C(m, D)
-         and every step p = m - 1 .. 0 (covering (6, 3, 3) within the exhaustive sweep).
-      2. Builds the exact counted query circuit `build_query(m, D)` and evaluates it exhaustively on EVERY
-         valid input — every rank s < C(m, D) and every mask z in {0, 1}^m — via chunked bit-slicing,
-         comparing v and q2 against 1_S and z XOR 1_S for the s-th D-subset S in colex order (enumerated
-         directly by sorting and checked against s = sum_t C(c_t, t)).
-      3. When `cases` is the default `SMALL_CASES`, verifies `branch_coverage_report()` (0 rule-level
-         tags in `PARAMS` missed by the exhaustive cases alone).
-
-    The 10 default `SMALL_CASES` exhaustively cover 100% of rule-level tags, source lines, and Python
-    bytecode instructions in `build_unrank`/`build_query` used across all listed points (no branch
-    coverage is claimed from `REGIME_CASES`).
-    When `cases` is the default `SMALL_CASES` (or `regime_cases` is supplied explicitly), also runs
-    supplementary functional checks on `REGIME_CASES` (205 to 239 deduplicated deterministic (s, z)
-    inputs per case, 143,832 output-wire checks total).
-    Returns the total number of (input, output wire) pairs checked; raises AssertionError on any mismatch."""
-    if cases is SMALL_CASES:
-        cov_rows = branch_coverage_report(cases, PARAMS)
-        if verbose:
-            for r in cov_rows:
-                first_cases = ", ".join(f"{p}:{n}" for p, n in r["exhaustive_cases"][:4])
-                print(f"  {r['branch']:24s} exh={r['exhaustive_firings']:5d} params={r['params_firings']:6d} cases=[{first_cases}]")
-    checked = 0
-    for m, D in cases:
-        check_unrank_invariant(m, D)
-        subsets = colex_subsets(m, D)
-        for s_value, S in enumerate(subsets):
-            assert sum(comb(ct, t) for t, ct in enumerate(S, start=1)) == s_value
-        c, s, z, v, q2 = build_query(m, D)
-        assert c.size(q2 + v) == Q(m, D)
-        block = 1 << m
-        ones_blk = (1 << block) - 1
-        z_cols = [int("".join("1" if (zv >> p) & 1 else "0" for zv in range(block - 1, -1, -1)), 2) for p in range(m)]
-        z_flip = [ones_blk ^ zc for zc in z_cols]
-        chunk = max(1, min(len(subsets), (1 << 18) // block))
-        for off in range(0, len(subsets), chunk):
-            end = min(len(subsets), off + chunk)
-            cnt = end - off
-            columns = []
-            for bi in range(len(s)):
-                col = 0
-                for sv in range(end - 1, off - 1, -1):
-                    col = (col << block) | (ones_blk if ((sv >> bi) & 1) else 0)
-                columns.append(col)
-            for p in range(m):
-                columns.append(_rep_bits(z_cols[p], block, cnt))
-            outs, _ = evaluate_sliced(c, columns, v + q2)
-            for p in range(m):
-                want_v, want_q2 = 0, 0
-                for sv in range(end - 1, off - 1, -1):
-                    in_s = (p in subsets[sv])
-                    want_v = (want_v << block) | (ones_blk if in_s else 0)
-                    want_q2 = (want_q2 << block) | (z_flip[p] if in_s else z_cols[p])
-                assert outs[p] == want_v, ("v", m, D, p, off)
-                assert outs[m + p] == want_q2, ("q2", m, D, p, off)
-                checked += 2 * cnt * block
-
-    if regime_cases is None:
-        regime_cases = REGIME_CASES if cases is SMALL_CASES else ()
-    for m, D in regime_cases:
-        cap = comb(m, D)
-        c, s_w, z_w, v_w, q2_w = build_query(m, D)
-        assert c.size(q2_w + v_w) == Q(m, D)
-        s_vals = list(range(min(32, cap))) + list(range(max(0, cap - 32), cap))
-        for p_i in range(m - 1, -1, -1):
-            for t_i in (1, D):
-                if t_i <= p_i + 1 and D - t_i <= m - 1 - p_i:
-                    pref = sum(comb(p_i + 1 + idx, t_i + idx + 1) for idx in range(D - t_i))
-                    cv = comb(p_i, t_i)
-                    for sv in (cv - 1, cv):
-                        if 0 <= sv < comb(p_i + 1, t_i):
-                            s_vals.append(pref + sv)
-        h = 0x9E3779B97F4A7C15 ^ (m << 16) ^ D
-        while len(s_vals) < 256:
-            h = (h * 6364136223846793005 + 1442695040888963407) & ((1 << 64) - 1)
-            s_vals.append(h % cap)
-        s_vals = sorted(set(s_vals))[:256]
-        z_vals = []
-        for _ in range(len(s_vals)):
-            h = (h * 6364136223846793005 + 1442695040888963407) & ((1 << 64) - 1)
-            z_vals.append((h ^ (h >> 17)) & ((1 << m) - 1))
-        cols = [int("".join("1" if (sv >> bi) & 1 else "0" for sv in reversed(s_vals)), 2) for bi in range(len(s_w))]
-        cols += [int("".join("1" if (zv >> p_i) & 1 else "0" for zv in reversed(z_vals)), 2) for p_i in range(m)]
-        outs, _ = evaluate_sliced(c, cols, v_w + q2_w)
-        for idx_k, (sv, zv) in enumerate(zip(s_vals, z_vals)):
-            S = [p_i for p_i in range(m) if (outs[p_i] >> idx_k) & 1]
-            assert len(S) == D, ("weight", m, D, sv, S)
-            assert sum(comb(ct, t_i) for t_i, ct in enumerate(S, start=1)) == sv, ("rank", m, D, sv, S)
-            got_v = sum(1 << p_i for p_i in S)
-            got_q2 = sum(((outs[m + p_i] >> idx_k) & 1) << p_i for p_i in range(m))
-            assert got_q2 == (zv ^ got_v), ("q2", m, D, sv, zv)
-            checked += 2 * m
-    return checked
-
-# ----------------------------------------------------------------------------- the cost theorem (§5)
-def point(m, D, w=W):
-    if D % 2 == 0 or D < 3 or 2 * D > m:
-        raise ValueError("needs odd D with 3 <= D <= m/2")
-    r = (D - 1) // 2
-    v = V(m, r)
-    server = dict(S=w * 2 ** m, R=v, B=v, U=w * v, GA=m, GP=w * Z(m, D), Cq=m, Ca=w * v)
-    GR = sum(comb(m, s) for s in range(2, r + 1)) + w * (4 * v - 3) + 3 * (w - 1)
-    return dict(family="finite-differences", variant="fd-table-4KiB", params=dict(m=m, D=D, k=w),
-                source_stated=True, n0=w * comb(m, D), servers=[dict(server), dict(server)],
-                GQ=Q(m, D), GR=GR, kc="perfect", kp="perfect")
-
-
-# The native points this submission declares: for each grid size n = 10^9..10^24, the instance whose padded or
-# copied form has the fewest server work W within S <= 16 n, and the one with the fewest W within the storage cap
-# (31 distinct instances).
-PARAMS = [(16, 5), (20, 7), (23, 5), (23, 9), (27, 11), (29, 5), (29, 7), (32, 13), (33, 9), (35, 15), (36, 9),
-          (36, 15), (40, 17), (41, 11), (41, 17), (43, 13), (45, 19), (46, 13), (51, 15), (52, 23), (53, 17),
-          (53, 23), (56, 17), (56, 25), (60, 19), (61, 27), (64, 21), (65, 29), (66, 21), (70, 23), (74, 25)]
-
-
-def native_points(grid_sizes=None, cap=None, w=W):
-    return [point(m, D, w) for m, D in PARAMS]
-# --- Yukon llm-verifier Docker initial_runs entrypoint (stdin JSON -> stdout JSON) ---
-def _yukon_entrypoint():
-    import json as _json, sys as _sys
-    raw = _sys.stdin.read().strip()
-    if not raw:
-        for p in native_points():
-            s = p["servers"][0]
-            Wv = W * s["R"] + s["GA"]
-            print(p["params"], "n0=%.3g" % p["n0"], "W=%.4g" % Wv, "S=%.4g" % s["S"],
-                  "C=%.4g" % (s["Cq"] + s["Ca"]), "L=%.4g" % (p["GQ"] + p["GR"]),
-                  "P=%.4g" % (s["S"] + s["GP"]))
-        return
-    req = _json.loads(raw)
-    mode = req.get("mode")
-    if mode == "small_case_test":
-        checked = small_case_test()
-        out = {"mode": "small_case_test", "passed": True, "checked": checked}
-        bcr = globals().get("branch_coverage_report")
-        if callable(bcr):
-            rows = bcr()
-            out["branches_covered"] = all(r["exhaustive_firings"] > 0 for r in rows if r["params_firings"] > 0)
-            out["branch_coverage"] = rows
-        print(_json.dumps(out))
-    elif mode == "size":
-        k = int(req["k"])
-        pts = native_points()
-        out = []
-        for p in pts:
-            s1, s2 = p["servers"][0], p["servers"][1]
-            out.append({
-                "id": f"m{p['params']['m']}D{p['params']['D']}",
-                "n0": str(p["n0"]),
-                "s1": [str(s1[f]) for f in ("S", "R", "B", "U", "GA", "GP", "Cq", "Ca")],
-                "s2": [str(s2[f]) for f in ("S", "R", "B", "U", "GA", "GP", "Cq", "Ca")],
-                "gq": str(p["GQ"]), "gr": str(p["GR"]),
-                "kc": "p" if p["kc"] == "perfect" else str(p["kc"]),
-                "kp": "p" if p["kp"] == "perfect" else str(p["kp"]),
-            })
-        print(_json.dumps({"mode": "size", "k": k, "count": len(out), "pts": out}))
+import sys,json,itertools,math
+from functools import lru_cache
+
+def shape(N,e):
+    b=1<<e
+    K=(N+b**3-1)//b**3
+    h=3
+    while math.comb(h,3)<K:h+=1
+    T=[(i,j,k) for k in range(h) for j in range(k) for i in range(j)][:K]
+    T[-1],T[0]=T[0],T[-1]
+    assert {j for triple in T[:-1] for j in triple}==set(range(h))
+    return h,b,K,T
+
+def gate(t,a,b,M):
+    return (((~a&~b) if t&1 else 0)|((~a&b) if t&2 else 0)|
+            ((a&~b) if t&4 else 0)|((a&b) if t&8 else 0))&M
+
+def columns(K):
+    return [sum(((i>>j)&1)<<i for i in range(K)) for j in range((K-1).bit_length())]
+
+def truth(inputs,G,M):
+    V=list(inputs)
+    for t,a,b in G:V.append(gate(t,V[a],V[b],M))
+    return V
+
+def rank_target(T,h):
+    return [sum((j in tri)<<r for r,tri in enumerate(T)) for j in range(h)]
+
+def verify_rank(T,h,G,O):
+    K=len(T)
+    V=truth(columns(K),G,(1<<K)-1)
+    assert [V[o] for o in O]==rank_target(T,h)
+    live=set(O)
+    d=(K-1).bit_length()
+    for i in reversed(range(len(G))):
+        assert i+d in live
+        live.update(G[i][1:])
+    return len(G)
+
+def mod(a,p):
+    while a.bit_length()>=p.bit_length():a^=p<<(a.bit_length()-p.bit_length())
+    return a
+
+@lru_cache(None)
+def field(e):
+    for p in range((1<<e)+1,2<<e,2):
+        if all(mod(p,d) for d in range(3,1<<(1+e//2),2)):return p
+    raise AssertionError
+
+def letter_masks(h,e):
+    # F(0), nucleus, F(infinity), F(1), F(X), ...
+    assert h<=e+3
+    p=field(e)
+    yield from ([1<<(j*e+i) for i in range(e)] for j in range(3))
+    for s in range(h-3):
+        rows=[1<<i for i in range(e)]
+        for k in (1,2):
+            for t in range(e):
+                word=mod(1<<(s*k+t),p)
+                for i in range(e):
+                    if word>>i&1:rows[i]|=1<<(k*e+t)
+        yield rows
+
+def letters(h,e):
+    seen={}
+    G=[];out=[]
+    for rows in letter_masks(h,e):
+        W=[]
+        for row in rows:
+            a=row&-row
+            u=a.bit_length()-1
+            key=a
+            while row!=key:
+                v=row^key
+                low=v&-v
+                key|=low
+                if key not in seen:
+                    seen[key]=3*e+len(G)
+                    G.append((6,u,low.bit_length()-1))
+                u=seen[key]
+            W.append(u)
+        out.append(W)
+    return G,out
+
+def dec(e):
+    if e==1:return 0
+    return (1<<e)+dec(e//2)+dec(e-e//2)
+
+def overhead(e):
+    a=e//2
+    return dec(a)+dec(e-a)+(1<<a)
+
+def pairs(tri):
+    a,b,c=tri
+    def color(u):return (u//2)%2 if u<4 else u%2
+    if color(a)==color(b):return a,b,c
+    if color(a)==color(c):return a,c,b
+    return b,c,a
+
+def npairs(N,T,b):
+    P={pairs(t)[:2] for t in T[:-1]}
+    assert (0,1) in P
+    return len(P)*b*b
+
+def rank_scan(T,h,G,O):
+    K=len(T);M=(1<<K)-1
+    d=(K-1).bit_length()
+    verify_rank(T,h,G,O)
+    V=truth(columns(K),G,M)
+    fan=[[] for _ in V]
+    for i,(_,a,b) in enumerate(G,d):
+        assert 0<=a<i and 0<=b<i
+        fan[a].append(i);fan[b].append(i)
+    for i in range(d,len(V)):
+        reach={i};q=[i]
+        for u in q:
+            for v in fan[u]:
+                if v not in reach:reach.add(v);q.append(v)
+        W=V.copy();W[i]^=M
+        for u in sorted(q[1:]):
+            t,a,b=G[u-d];W[u]=gate(t,W[a],W[b],M)
+        obs=0
+        for o in O:obs|=V[o]^W[o]
+        assert 0<(obs&V[i])<obs
+        for j,x in enumerate(V):
+            if j not in reach:
+                assert 0<((x^V[i])&obs)<obs
+    return len(G)
+
+def point(k,e,R):
+    N=10**k
+    h,b,K,T=shape(N,e);m=h*b
+    assert e>=2 and K>=4
+    U=verify_rank(T,h,*R)
+    A=len(letters(h,e)[0])
+    P=npairs(N,T,b)
+    GA=4*(N+P)-2
+    GQ=U+A+h*overhead(e)+2*m-1
+    GR=3*m-1
+    blocks=(N+32767)//32768
+    side=list(map(str,(N,blocks,blocks,N,GA,0,m-1,m)))
+    name='conic-'+str(k)+'-'+str(e)
+    p=dict(id=name,n0=str(N),s1=side,s2=side,gq=str(GQ),gr=str(GR),kc='p',kp='p')
+    scores=dict(W=blocks*32768+GA,S=N,C=2*m-1,L=GQ+GR,P=N)
+    return p,{key:str(val) for key,val in scores.items()}
+
+class Net:
+    def __init__(self,n):
+        self.n=n
+        self.g=[]
+    def put(self,t,a,b):
+        self.g.append((t,a,b));return self.n+len(self.g)-1
+    def copy(self,ins,G,O):
+        wires=list(ins)
+        for t,a,b in G:wires.append(self.put(t,wires[a],wires[b]))
+        return [wires[o] for o in O]
+    def parity(self,W,neg=False):
+        assert len(W)>=2 or not neg
+        z=W[0]
+        for j,u in enumerate(W[1:]):z=self.put(9 if j==0 and neg else 6,z,u)
+        return z
+    def run(self,X,O,M):
+        assert len(X)==self.n
+        V=truth(X,self.g,M)
+        return [V[o] for o in O]
+
+def both(C,a,b):
+    u,s=a;v,t=b
+    return C.put(1<<(s*2+t),u,v),1
+
+def decode(C,W):
+    if len(W)==1:return [(W[0],0),(W[0],1)]
+    i=len(W)//2
+    lo=decode(C,W[:i]);hi=decode(C,W[i:])
+    return [both(C,u,v) for v in hi for u in lo]
+
+def group(C,W,f):
+    i=len(W)//2
+    lo=[both(C,u,(f,1)) for u in decode(C,W[:i])]
+    hi=decode(C,W[i:])
+    return [both(C,u,v)[0] for v in hi for u in lo]
+
+def query(N,e,R):
+    h,b,K,T=shape(N,e);m=h*b
+    w=(N-1).bit_length()
+    C=Net(w+m-1)
+    F=C.copy(range(3*e,w),*R)
+    G,O=letters(h,e)
+    A=C.copy(range(3*e),G,list(itertools.chain(*O)))
+    E=[]
+    for j in range(h):E.extend(group(C,A[j*e:(j+1)*e],F[j]))
+    Q=[C.put(6,w+j-1,E[j]) for j in range(1,m)]
+    assert len(C.g)==len(R[0])+len(G)+h*overhead(e)+2*m-1
+    return C,E,Q
+
+def support(i,e,T):
+    b=1<<e;p=field(e)
+    x,y,z=((i>>(e*k))%(1<<e) for k in range(3))
+    def val(j):
+        if j<3:return (x,y,z)[j]
+        s=j-3
+        return mod(x^(y<<s)^(z<<(2*s)),p)
+    return tuple(j*b+val(j) for j in T[i//b**3])
+
+def answer(N,e,side):
+    h,b,K,T=shape(N,e);m=h*b
+    # First N inputs are literal live data wires obtained from consecutive block reads.
+    C=Net(N+m-1)
+    Q=list(range(N,N+m-1))
+    Y=[C.parity(Q,side==1)]+Q
+    sums=[[] for _ in Y];D={}
+    for i in range(N):
+        u,v,w=support(i,e,T)
+        a,c,d=pairs((u//b,v//b,w//b))
+        loc={j//b:j for j in (u,v,w)}
+        pair=(loc[a],loc[c]);l=loc[d]
+        if pair not in D:D[pair]=(C.put(8,Y[pair[0]],Y[pair[1]]),[])
+        prod,L=D[pair]
+        sums[l].append(C.put(8,i,prod))
+        L.append(C.put(8,i,Y[l]))
+    assert len(D)==npairs(N,T,b)
+    for (u,v),(_,L) in D.items():
+        d=C.parity(L)
+        sums[u].append(C.put(8,d,Y[v]))
+        sums[v].append(C.put(8,d,Y[u]))
+    O=[C.parity(L) for L in sums]
+    assert len(C.g)==4*(N+len(D))-2
+    return C,O
+
+def recon(m):
+    C=Net(3*m)
+    out=C.parity([C.put(8,j,C.put(6,m+j,2*m+j)) for j in range(m)])
+    assert len(C.g)==3*m-1
+    return C,[out]
+
+def allbits(w):
+    M=(1<<(1<<w))-1
+    return M,[M//((1<<(1<<j))+1)<<(1<<j) for j in range(w)]
+
+def tiny():
+    # Rank words 00,01,10,11 omit groups 0,2,1,3 respectively.
+    return 201,2,([(14,0,1),(13,0,1),(11,0,1),(7,0,1)],[2,3,4,5])
+
+def small_case_test():
+    N,e,R=tiny()
+    h,b,K,T=shape(N,e);m=h*b
+    rank_scan(T,h,*R)
+    C,E,Q=query(N,e,R)
+    A,U=answer(N,e,0);B,V=answer(N,e,1)
+    H,J=recon(m)
+    M,Z=allbits(m-1)
+    # One column per mask, batch all valid indices.
+    w=(N-1).bit_length()
+    for i in range(N):
+        x=[M if i>>j&1 else 0 for j in range(w)]
+        y=C.run(x+Z,E+Q,M)
+        S=support(i,e,T)
+        expected=[M if j in S else 0 for j in range(m)]
+        assert y[:m]==expected and y[m:]==[u^v for u,v in zip(Z,expected[1:])]
+        D=[M if (j*j+j*19+3)%13<6 else 0 for j in range(N)]
+        a=A.run(D+Z,U,M)
+        b2=B.run(D+y[m:],V,M)
+        assert H.run(y[:m]+a+b2,J,M)==[D[i]]
+    # All basis records x all masks, each server separately.
+    for C0,W,side in [(A,U,0),(B,V,1)]:
+        P=M if side else 0
+        for z in Z:P^=z
+        q=[P]+Z
+        for i in range(N):
+            D=[0]*N;D[i]=M
+            a=C0.run(D+Z,W,M)
+            want=[0]*m
+            u,v,w=support(i,e,T)
+            want[u],want[v],want[w]=q[v]&q[w],q[u]&q[w],q[u]&q[v]
+            assert a==want
+    # Exhaust the reconstruction circuit on the attainable differences
+    # by testing each possible target against each basis record.
+    for i in range(N):
+        E0=[M if j in support(i,e,T) else 0 for j in range(m)]
+        r=[x^y for x,y in zip(q,E0)]
+        for j in range(N):
+            u,v,w=support(j,e,T)
+            a=[0]*m;c=[0]*m
+            a[u],a[v],a[w]=q[v]&q[w],q[u]&q[w],q[u]&q[v]
+            c[u],c[v],c[w]=r[v]&r[w],r[u]&r[w],r[u]&r[v]
+            assert H.run(E0+a+c,J,M)==[M if i==j else 0]
+    # Recursive decoders and polynomial reduction for nontrivial field points.
+    for width in (4,5,8):
+        D=Net(width+1);O=group(D,list(range(width)),width)
+        M0,X=allbits(width+1)
+        assert D.run(X,O,M0)==[1<<((1<<width)+i) for i in range(1<<width)]
+        assert len(D.g)==overhead(width)+(1<<width)
+    h,e=6,3
+    G,O=letters(h,e)
+    X=columns(1<<(3*e))
+    Y=truth(X,G,(1<<(1<<(3*e)))-1)
+    for i in range(1<<(3*e)):
+        for j in range(h):
+            val=sum(((Y[u]>>i)&1)<<k for k,u in enumerate(O[j]))
+            assert val==support(i,e,[(j,j,j)])[0]%(1<<e)
+    count=0
+    for k,(exp,R) in RANKS.items():
+        real_h,_,_,triples=shape(10**k,exp)
+        count+=rank_scan(triples,real_h,*R)
+        point(k,exp,R)
+    return dict(passed=True,indices=N,masks=1<<(m-1),basis_records=N,rank_gates=count)
+
+def native_points():
+    out=[]
+    for k,(e,R) in RANKS.items():
+        p,s=point(k,e,R)
+        side=dict(zip('S R B U GA GP Cq Ca'.split(),map(int,p['s1'])))
+        out.append(dict(n0=10**k,params=dict(k=k,e=e),servers=[side,side.copy()],
+                        GQ=int(p['gq']),GR=int(p['gr']),kc='perfect',kp='perfect'))
+    return out
+
+def nominations():return []
+
+def main():
+    arg=json.load(sys.stdin)
+    assert arg['k'] in RANKS
+    if arg['mode']=='small_case_test':
+        print(json.dumps(small_case_test()))
     else:
-        raise ValueError(f"unknown mode: {mode}")
+        assert arg['mode']=='size'
+        pts=native_points()
+        print(json.dumps([dict(point=p,scores=point(k,e,R)[1])
+                          for p,(k,(e,R)) in zip(pts,RANKS.items())]))
 
+RANKS={
+9:[8,[[[1,1,2],[2,0,6],[1,4,5],[2,3,8],[8,7,9],[8,0,6],[8,11,9],[4,1,2],[2,0,13],[8,14,9],[14,12,15],[14,10,16],[2,1,2],[2,0,18],[8,19,9],[8,0,18],[8,21,9],[8,1,2],[8,0,23],[8,24,9],[14,22,25],[14,20,26],[14,17,27],[8,3,8],[8,14,29],[8,0,13],[8,31,29],[8,21,29],[14,32,33],[14,30,34],[4,4,5],[2,3,36],[8,7,37],[8,19,37],[8,21,37],[14,39,40],[14,38,41],[14,35,42],[14,28,43],[8,24,37],[8,3,36],[8,14,46],[2,0,23],[8,48,46],[14,47,49],[14,45,50],[2,4,5],[2,3,52],[8,31,53],[8,19,53],[8,48,53],[14,55,56],[14,54,57],[14,51,58],[8,3,52],[8,11,60],[8,21,60],[8,4,5],[2,3,63],[8,14,64],[14,62,65],[14,61,66],[8,3,63],[8,7,68],[8,11,68],[8,31,68],[14,70,71],[14,69,72],[14,67,73],[14,59,74],[14,44,75],[8,31,9],[14,12,77],[8,48,9],[8,7,29],[14,79,80],[14,20,81],[14,78,82],[8,19,29],[8,48,29],[14,84,85],[14,30,86],[8,11,37],[8,48,37],[14,39,89],[14,88,90],[14,87,91],[14,83,92],[8,7,46],[8,31,46],[8,24,46],[14,95,96],[14,94,97],[8,21,53],[8,24,53],[14,99,100],[14,54,101],[14,98,102],[8,14,60],[8,48,60],[8,31,64],[14,105,106],[14,104,107],[8,14,68],[14,109,71],[14,69,110],[14,108,111],[14,103,112],[14,93,113],[14,15,77],[8,11,29],[14,79,116],[14,22,117],[14,115,118],[8,24,29],[14,84,120],[14,32,121],[8,14,37],[14,40,89],[14,123,124],[14,122,125],[14,119,126],[8,11,46],[8,19,46],[8,7,53],[14,129,130],[14,128,131],[8,7,60],[14,99,133],[14,55,134],[14,132,135],[8,31,60],[8,24,60],[8,19,64],[14,138,139],[14,137,140],[14,70,110],[14,141,142],[14,136,143],[14,127,144],[14,77,25],[14,17,146],[14,116,33],[14,80,148],[8,31,37],[14,120,150],[14,85,151],[14,149,152],[14,147,153],[14,45,94],[8,21,46],[8,11,53],[14,156,157],[14,128,158],[14,155,159],[14,100,133],[14,56,161],[8,19,60],[8,7,64],[8,21,64],[14,164,165],[14,163,166],[14,162,167],[14,160,168],[14,154,169],[14,27,81],[14,116,38],[14,123,150],[14,88,173],[14,172,174],[14,171,175],[14,47,95],[8,14,53],[14,156,178],[14,129,179],[14,177,180],[14,137,163],[14,104,182],[14,61,183],[8,11,64],[8,48,64],[14,185,186],[14,184,187],[14,181,188],[14,176,189],[14,35,86],[14,120,38],[14,192,174],[14,191,193],[14,49,96],[14,157,178],[14,130,196],[14,195,197],[14,62,105],[8,24,64],[14,185,200],[14,164,201],[14,138,202],[14,199,203],[14,198,204],[14,194,205],[14,89,155],[14,41,207],[14,208,46],[14,106,139],[14,65,210],[14,186,200],[14,165,212],[14,211,213],[14,198,214],[14,209,215],[14,58,101],[14,217,60],[14,218,64],[14,10,69],[14,70,109],[14,220,221]],[76,114,145,170,190,206,216,219,222]]],
+10:[9,[[[1,1,2],[8,0,7],[1,3,4],[1,5,6],[8,9,10],[8,8,11],[4,1,2],[2,0,13],[8,14,11],[2,1,2],[2,0,16],[8,17,11],[14,15,18],[14,12,19],[8,0,16],[8,21,11],[8,1,2],[8,0,23],[8,24,11],[4,3,4],[8,26,10],[8,14,27],[14,25,28],[14,22,29],[14,20,30],[8,0,13],[8,32,27],[8,21,27],[2,0,7],[2,3,4],[8,36,10],[8,35,37],[14,34,38],[14,33,39],[8,17,37],[8,21,37],[14,41,42],[8,24,37],[8,3,4],[8,45,10],[8,14,46],[14,44,47],[14,43,48],[14,40,49],[14,31,50],[2,0,23],[8,52,46],[8,9,5],[8,32,54],[8,17,54],[14,55,56],[14,53,57],[8,52,54],[8,26,5],[8,8,60],[14,59,61],[8,21,60],[8,36,5],[8,14,64],[14,63,65],[14,62,66],[14,58,67],[8,45,5],[8,35,69],[8,8,69],[8,32,69],[14,71,72],[14,70,73],[8,52,69],[8,9,6],[8,14,76],[14,75,77],[8,24,76],[8,26,6],[8,14,80],[14,79,81],[14,78,82],[14,74,83],[14,68,84],[14,51,85],[8,32,11],[14,87,18],[14,12,88],[8,52,11],[8,35,27],[14,91,28],[14,90,92],[14,89,93],[8,17,27],[8,52,27],[8,8,37],[14,96,97],[14,95,98],[8,52,37],[14,41,100],[8,35,46],[8,32,46],[14,102,103],[14,101,104],[14,99,105],[14,94,106],[8,24,46],[8,21,54],[14,55,109],[14,108,110],[8,24,54],[8,14,60],[14,112,113],[8,52,60],[8,32,64],[14,115,116],[14,114,117],[14,111,118],[8,14,69],[8,17,69],[14,120,121],[14,70,122],[8,24,69],[8,32,76],[14,124,125],[8,35,80],[14,127,81],[14,126,128],[14,123,129],[14,119,130],[14,107,131],[14,87,22],[14,15,133],[8,8,27],[14,135,33],[14,90,136],[14,134,137],[8,24,27],[8,14,37],[14,139,140],[14,95,141],[14,42,100],[8,8,46],[8,17,46],[14,144,145],[14,143,146],[14,142,147],[14,138,148],[8,35,54],[14,56,109],[14,150,151],[8,35,60],[8,32,60],[14,153,154],[8,24,60],[8,17,64],[14,156,157],[14,155,158],[14,152,159],[8,21,69],[14,120,161],[14,71,162],[8,35,76],[8,17,76],[14,164,165],[8,8,80],[14,167,81],[14,166,168],[14,163,169],[14,160,170],[14,149,171],[8,35,11],[14,12,15],[14,173,174],[14,91,135],[14,25,176],[14,87,177],[14,175,178],[14,96,139],[14,34,180],[8,32,37],[14,44,102],[14,182,183],[14,181,184],[14,179,185],[8,21,46],[8,8,54],[14,187,188],[14,144,189],[14,59,112],[8,17,60],[14,153,192],[14,191,193],[14,190,194],[8,35,64],[8,21,64],[14,197,72],[14,196,198],[14,121,161],[8,8,76],[8,21,76],[14,201,202],[14,200,203],[14,199,204],[14,195,205],[14,186,206],[14,22,90],[14,18,208],[14,209,177],[14,97,140],[14,38,211],[14,182,47],[14,103,145],[14,213,214],[14,212,215],[14,210,216],[8,14,54],[14,218,61],[14,187,219],[14,154,192],[14,113,221],[14,220,222],[8,8,64],[8,52,64],[14,225,75],[14,224,226],[14,124,164],[8,52,76],[14,201,229],[14,228,230],[14,227,231],[14,223,232],[14,217,233],[14,33,95],[14,28,235],[14,236,181],[14,182,53],[14,150,188],[14,108,239],[14,238,240],[14,212,241],[14,237,242],[14,63,115],[14,196,224],[14,156,245],[14,244,246],[14,218,247],[8,24,64],[14,249,77],[14,125,165],[14,202,229],[14,251,252],[14,250,253],[14,248,254],[14,243,255],[14,173,43],[14,100,183],[14,257,258],[14,259,46],[14,116,157],[14,65,261],[14,218,262],[14,240,263],[14,225,249],[14,197,265],[14,127,167],[14,79,267],[14,266,268],[14,264,269],[14,260,270],[14,109,191],[14,57,272],[14,273,60],[14,274,64],[14,173,69],[14,76,267],[14,276,277]],[86,132,172,207,234,256,271,275,278]]],
+11:[10,[[[1,1,2],[8,0,7],[1,3,4],[1,5,6],[8,9,10],[8,8,11],[4,1,2],[2,0,13],[8,14,11],[14,12,15],[2,1,2],[2,0,17],[8,18,11],[8,0,17],[8,20,11],[14,19,21],[14,16,22],[8,1,2],[8,0,24],[8,25,11],[4,3,4],[8,27,10],[8,14,28],[14,26,29],[8,0,13],[8,31,28],[8,20,28],[14,32,33],[14,30,34],[14,23,35],[2,0,7],[2,3,4],[8,38,10],[8,37,39],[8,18,39],[14,40,41],[8,20,39],[8,25,39],[14,43,44],[14,42,45],[8,3,4],[8,47,10],[8,14,48],[2,0,24],[8,50,48],[14,49,51],[8,9,5],[8,31,53],[8,18,53],[14,54,55],[14,52,56],[14,46,57],[14,36,58],[8,50,53],[8,27,5],[8,8,61],[14,60,62],[8,20,61],[8,38,5],[8,14,65],[14,64,66],[14,63,67],[8,47,5],[8,37,69],[8,8,69],[14,70,71],[8,31,69],[8,50,69],[14,73,74],[14,72,75],[14,68,76],[8,9,6],[8,14,78],[8,25,78],[14,79,80],[8,27,6],[8,20,82],[8,38,6],[8,18,84],[14,83,85],[14,81,86],[8,20,84],[8,25,84],[14,88,89],[8,47,6],[8,14,91],[8,20,91],[14,92,93],[14,90,94],[14,87,95],[14,77,96],[14,59,97],[8,31,11],[14,12,99],[8,50,11],[14,19,101],[14,100,102],[8,37,28],[14,104,29],[8,18,28],[8,50,28],[14,106,107],[14,105,108],[14,103,109],[8,8,39],[14,111,41],[8,50,39],[8,37,48],[14,113,114],[14,112,115],[8,31,48],[8,25,48],[14,117,118],[8,20,53],[14,54,120],[14,119,121],[14,116,122],[14,110,123],[8,25,53],[8,14,61],[14,125,126],[8,50,61],[8,31,65],[14,128,129],[14,127,130],[8,14,69],[14,70,132],[8,18,69],[8,25,69],[14,134,135],[14,133,136],[14,131,137],[8,31,78],[8,37,82],[14,139,140],[8,50,82],[14,142,85],[14,141,143],[8,50,84],[8,37,91],[14,145,146],[8,31,91],[14,148,93],[14,147,149],[14,144,150],[14,138,151],[14,124,152],[14,15,99],[14,21,101],[14,154,155],[8,8,28],[14,157,32],[8,25,28],[14,106,159],[14,158,160],[14,156,161],[8,14,39],[14,163,43],[8,8,48],[14,113,165],[14,164,166],[8,18,48],[8,37,53],[14,168,169],[14,55,120],[14,170,171],[14,167,172],[14,162,173],[8,37,61],[8,31,61],[14,175,176],[8,25,61],[8,18,65],[14,178,179],[14,177,180],[14,71,132],[8,20,69],[8,37,78],[14,183,184],[14,182,185],[14,181,186],[8,18,78],[8,8,82],[14,188,189],[8,25,82],[14,191,88],[14,190,192],[8,8,91],[14,145,194],[8,18,91],[14,196,93],[14,195,197],[14,193,198],[14,187,199],[14,174,200],[8,37,11],[14,202,12],[14,203,154],[14,26,104],[14,157,33],[14,205,206],[14,204,207],[14,107,159],[8,31,39],[14,210,44],[14,209,211],[14,114,165],[8,20,48],[8,8,53],[14,214,215],[14,213,216],[14,212,217],[14,208,218],[14,60,125],[8,18,61],[14,175,221],[14,220,222],[8,37,65],[8,20,65],[14,224,225],[14,73,134],[14,226,227],[14,223,228],[8,8,78],[14,183,230],[8,20,78],[8,14,82],[14,232,233],[14,231,234],[8,37,84],[14,236,89],[14,146,194],[14,237,238],[14,235,239],[14,229,240],[14,219,241],[14,202,19],[14,243,155],[14,157,40],[14,205,245],[14,244,246],[14,163,210],[14,111,248],[14,249,49],[14,168,214],[14,117,251],[8,14,53],[14,252,253],[14,250,254],[14,247,255],[14,62,126],[14,176,221],[14,257,258],[8,8,65],[8,50,65],[14,260,261],[14,74,135],[14,262,263],[14,259,264],[14,184,230],[8,50,78],[8,31,82],[14,267,268],[14,266,269],[8,8,84],[14,271,92],[14,148,196],[14,272,273],[14,270,274],[14,265,275],[14,256,276],[14,32,106],[14,29,278],[14,33,107],[14,159,40],[14,280,281],[14,279,282],[14,51,118],[14,169,215],[14,284,285],[14,249,286],[14,283,287],[14,64,128],[14,253,289],[14,178,224],[8,25,65],[14,260,292],[14,291,293],[14,290,294],[14,79,139],[14,188,232],[14,296,297],[8,18,82],[8,14,84],[14,299,300],[14,267,301],[14,298,302],[14,295,303],[14,288,304],[14,43,113],[14,41,306],[14,44,48],[14,307,308],[14,309,285],[14,66,129],[14,253,311],[14,179,225],[14,261,292],[14,313,314],[14,312,315],[14,80,140],[14,189,233],[14,268,299],[14,318,319],[8,31,84],[14,320,321],[14,317,322],[14,316,323],[14,310,324],[14,54,171],[14,220,61],[14,326,327],[14,328,65],[14,142,191],[14,83,330],[14,236,271],[14,300,321],[14,332,333],[14,331,334],[14,329,335],[14,69,78],[14,82,335],[14,337,338],[14,202,85],[14,145,89],[14,88,341],[14,340,342],[14,92,273],[14,238,344],[14,343,345]],[98,153,201,242,277,305,325,336,339,346]]],
+12:[11,[[[1,1,2],[8,0,7],[1,3,4],[1,5,6],[8,9,10],[8,8,11],[4,1,2],[2,0,13],[8,14,11],[14,12,15],[2,1,2],[2,0,17],[8,18,11],[8,0,17],[8,20,11],[14,19,21],[14,16,22],[8,1,2],[8,0,24],[8,25,11],[4,3,4],[8,27,10],[8,14,28],[14,26,29],[8,0,13],[8,31,28],[8,20,28],[2,0,7],[2,3,4],[8,35,10],[8,34,36],[14,33,37],[14,32,38],[14,30,39],[14,23,40],[8,18,36],[8,20,36],[14,42,43],[8,25,36],[8,3,4],[8,46,10],[8,14,47],[14,45,48],[14,44,49],[2,0,24],[8,51,47],[4,5,6],[8,9,53],[8,31,54],[14,52,55],[8,18,54],[8,51,54],[8,27,53],[8,8,59],[14,58,60],[14,57,61],[14,56,62],[14,50,63],[14,41,64],[8,20,59],[8,35,53],[8,14,67],[14,66,68],[8,46,53],[8,34,70],[8,8,70],[14,71,72],[14,69,73],[8,31,70],[8,51,70],[14,75,76],[2,5,6],[8,9,78],[8,14,79],[8,25,79],[8,27,78],[8,20,82],[14,81,83],[14,80,84],[14,77,85],[14,74,86],[8,35,78],[8,18,88],[8,20,88],[14,89,90],[8,25,88],[8,46,78],[8,14,93],[14,92,94],[14,91,95],[8,51,93],[8,5,6],[8,9,98],[8,31,99],[14,97,100],[8,27,98],[8,8,102],[8,35,98],[8,34,104],[8,18,104],[14,105,106],[14,103,107],[14,101,108],[14,96,109],[14,87,110],[14,65,111],[8,31,11],[14,12,113],[8,51,11],[14,19,115],[14,114,116],[8,34,28],[14,118,29],[8,18,28],[8,51,28],[8,8,36],[14,121,122],[14,120,123],[14,119,124],[14,117,125],[8,51,36],[14,42,127],[8,34,47],[8,31,47],[14,129,130],[14,128,131],[8,25,47],[14,133,55],[8,20,54],[8,25,54],[8,14,59],[14,136,137],[14,135,138],[14,134,139],[14,132,140],[14,126,141],[8,51,59],[8,31,67],[14,143,144],[8,14,70],[14,71,146],[14,145,147],[8,18,70],[8,25,70],[14,149,150],[8,31,79],[8,34,82],[8,51,82],[14,153,154],[14,152,155],[14,151,156],[14,148,157],[8,51,88],[14,89,159],[8,34,93],[8,31,93],[14,161,162],[14,160,163],[8,25,93],[8,18,99],[14,165,166],[8,14,102],[8,8,104],[14,169,106],[14,168,170],[14,167,171],[14,164,172],[14,158,173],[14,142,174],[14,15,113],[14,21,115],[14,176,177],[8,8,28],[14,179,32],[8,25,28],[8,14,36],[14,181,182],[14,120,183],[14,180,184],[14,178,185],[14,43,127],[8,8,47],[8,18,47],[14,188,189],[14,187,190],[8,34,54],[14,192,57],[8,34,59],[8,31,59],[14,194,195],[14,135,196],[14,193,197],[14,191,198],[14,186,199],[8,25,59],[8,18,67],[14,201,202],[14,72,146],[14,203,204],[8,20,70],[8,34,79],[14,206,207],[8,18,79],[8,8,82],[8,25,82],[14,210,211],[14,209,212],[14,208,213],[14,205,214],[14,90,159],[8,8,93],[8,18,93],[14,217,218],[14,216,219],[8,34,99],[8,20,99],[14,221,222],[8,31,102],[8,14,104],[14,225,106],[14,224,226],[14,223,227],[14,220,228],[14,215,229],[14,200,230],[14,113,26],[14,16,232],[14,118,179],[14,121,181],[14,33,235],[14,234,236],[14,233,237],[8,31,36],[14,239,45],[14,129,188],[14,240,241],[8,20,47],[8,8,54],[14,243,244],[14,136,194],[14,58,246],[14,245,247],[14,242,248],[14,238,249],[8,18,59],[8,34,67],[14,251,252],[8,20,67],[14,254,75],[14,253,255],[14,149,206],[8,8,79],[8,20,79],[8,14,82],[14,259,260],[14,258,261],[14,257,262],[14,256,263],[8,34,88],[14,265,92],[14,161,217],[14,266,267],[8,20,93],[8,8,99],[14,269,270],[8,51,99],[8,18,102],[8,31,104],[14,273,274],[14,272,275],[14,271,276],[14,268,277],[14,264,278],[14,250,279],[8,34,11],[14,281,19],[14,282,177],[14,26,118],[14,37,122],[14,179,285],[14,284,286],[14,283,287],[14,182,239],[14,48,130],[14,289,290],[14,189,243],[8,14,54],[14,60,137],[14,293,294],[14,292,295],[14,291,296],[14,288,297],[14,195,251],[8,8,67],[8,51,67],[14,300,301],[14,299,302],[14,76,150],[8,51,79],[14,258,305],[14,207,306],[14,304,307],[14,303,308],[8,31,82],[8,8,88],[14,310,311],[14,94,162],[14,312,313],[14,218,269],[8,14,99],[8,25,99],[8,20,102],[14,317,318],[14,316,319],[14,315,320],[14,314,321],[14,309,322],[14,298,323],[14,29,32],[14,120,33],[14,325,326],[14,235,285],[14,327,328],[14,52,133],[14,289,330],[14,192,244],[14,66,143],[14,293,333],[14,332,334],[14,331,335],[14,329,336],[14,201,252],[8,25,67],[14,300,339],[14,338,340],[14,152,209],[14,259,305],[14,342,343],[14,80,344],[14,341,345],[8,18,82],[8,14,88],[14,347,348],[14,349,97],[14,165,221],[14,270,316],[14,351,352],[8,34,102],[8,51,102],[14,354,355],[14,353,356],[14,350,357],[14,346,358],[14,337,359],[14,127,45],[14,44,361],[14,362,47],[14,68,144],[14,293,364],[14,332,365],[14,363,366],[14,202,254],[14,301,339],[14,368,369],[14,81,153],[14,260,310],[14,210,372],[14,371,373],[14,370,374],[8,31,88],[14,347,376],[14,100,166],[14,377,378],[14,222,272],[8,25,102],[14,354,381],[14,317,382],[14,380,383],[14,379,384],[14,375,385],[14,367,386],[14,55,57],[14,135,58],[14,388,389],[14,390,136],[14,59,67],[14,391,392],[14,83,154],[14,211,265],[14,311,348],[14,395,396],[14,394,397],[14,103,168],[14,376,399],[14,224,273],[14,355,381],[14,318,402],[14,401,403],[14,400,404],[14,398,405],[14,393,406],[14,281,70],[14,408,79],[14,376,105],[14,225,274],[14,169,411],[14,410,412],[14,397,413],[14,82,414],[14,409,415],[14,281,89],[14,417,216],[14,92,93],[14,418,419],[14,99,102],[14,105,412],[14,421,422],[14,420,423]],[112,175,231,280,324,360,387,407,416,424]]],
+13:[12,[[[4,0,1],[1,2,3],[8,8,9],[1,4,5],[1,6,7],[8,11,12],[8,10,13],[2,0,1],[8,15,9],[8,16,13],[14,14,17],[1,0,1],[4,2,3],[8,19,20],[8,21,13],[8,8,20],[8,23,13],[8,0,1],[8,25,20],[8,26,13],[14,24,27],[14,22,28],[14,18,29],[2,2,3],[8,15,31],[8,32,13],[8,25,31],[8,34,13],[14,33,35],[8,2,3],[8,8,37],[8,38,13],[8,19,9],[4,4,5],[8,41,12],[8,40,42],[8,21,42],[14,43,44],[14,39,45],[14,36,46],[14,30,47],[8,23,42],[8,26,42],[14,49,50],[8,32,42],[8,15,37],[8,53,42],[8,25,9],[2,4,5],[8,56,12],[8,55,57],[14,54,58],[14,52,59],[14,51,60],[8,21,57],[8,15,20],[8,63,57],[8,8,31],[8,65,57],[14,64,66],[14,62,67],[8,38,57],[8,4,5],[8,70,12],[8,16,71],[8,19,31],[8,73,71],[14,72,74],[14,69,75],[14,68,76],[14,61,77],[14,48,78],[8,65,71],[8,34,71],[14,80,81],[8,53,71],[8,11,6],[8,16,84],[8,26,84],[14,85,86],[14,83,87],[14,82,88],[8,38,84],[8,41,6],[8,21,91],[8,23,91],[14,92,93],[14,90,94],[8,26,91],[8,32,91],[8,53,91],[14,97,98],[14,96,99],[14,95,100],[14,89,101],[8,56,6],[8,55,103],[8,65,103],[14,104,105],[8,70,6],[8,40,107],[8,73,107],[8,65,107],[14,109,110],[14,108,111],[14,106,112],[8,34,107],[8,53,107],[8,11,7],[8,16,116],[14,115,117],[14,114,118],[8,26,116],[8,38,116],[8,41,7],[8,10,122],[14,121,123],[14,120,124],[14,119,125],[14,113,126],[14,102,127],[14,79,128],[8,55,13],[14,14,130],[8,63,13],[8,73,13],[14,132,133],[14,22,134],[14,131,135],[8,19,37],[8,137,13],[14,33,138],[8,53,13],[8,10,42],[14,141,44],[14,140,142],[14,139,143],[14,136,144],[8,63,42],[8,73,42],[14,146,147],[8,34,42],[8,25,37],[8,150,42],[14,151,58],[14,149,152],[14,148,153],[8,23,57],[8,26,57],[8,32,57],[14,156,157],[14,155,158],[8,53,57],[8,55,71],[14,161,74],[14,160,162],[14,159,163],[14,154,164],[14,145,165],[8,32,71],[8,137,71],[14,167,168],[8,150,71],[8,55,84],[8,73,84],[14,171,172],[14,170,173],[14,169,174],[8,53,84],[8,63,91],[14,92,177],[14,176,178],[8,73,91],[8,34,91],[8,150,91],[14,181,182],[14,180,183],[14,179,184],[14,175,185],[8,21,103],[8,32,103],[14,187,188],[8,10,107],[8,32,107],[14,109,191],[14,190,192],[14,189,193],[8,137,107],[8,150,107],[8,55,116],[14,196,197],[14,195,198],[8,73,116],[8,53,116],[14,201,123],[14,200,202],[14,199,203],[14,194,204],[14,186,205],[14,166,206],[14,17,130],[8,65,13],[14,132,209],[14,24,210],[14,208,211],[14,35,138],[8,150,13],[8,16,42],[14,215,49],[14,214,216],[14,213,217],[14,212,218],[8,65,42],[14,146,220],[8,137,42],[8,40,57],[14,223,62],[14,222,224],[14,221,225],[8,73,57],[8,34,57],[14,227,228],[14,155,229],[8,150,57],[8,21,71],[14,232,80],[14,231,233],[14,230,234],[14,226,235],[14,219,236],[8,38,71],[14,167,238],[8,40,84],[8,21,84],[8,65,84],[14,241,242],[14,240,243],[14,239,244],[8,150,84],[14,93,177],[14,246,247],[8,65,91],[8,137,91],[8,40,103],[14,250,251],[14,249,252],[14,248,253],[14,245,254],[8,23,103],[8,34,103],[14,256,257],[8,16,107],[14,110,191],[14,259,260],[14,258,261],[8,38,107],[8,40,116],[8,21,116],[14,264,265],[14,263,266],[8,65,116],[8,150,116],[14,269,123],[14,268,270],[14,267,271],[14,262,272],[14,255,273],[14,237,274],[14,27,133],[14,130,276],[14,18,277],[14,209,39],[8,55,42],[14,214,280],[14,140,281],[14,279,282],[14,278,283],[14,50,147],[8,38,42],[8,10,57],[14,286,287],[14,220,288],[14,285,289],[14,156,227],[14,64,291],[8,137,57],[8,40,71],[8,23,71],[14,294,295],[14,293,296],[14,292,297],[14,290,298],[14,284,299],[14,81,168],[8,10,84],[8,23,84],[14,302,303],[14,238,304],[14,301,305],[8,32,84],[8,40,91],[14,308,96],[14,307,309],[8,38,91],[14,249,311],[14,180,312],[14,310,313],[14,306,314],[8,10,103],[8,63,103],[14,316,317],[8,137,103],[8,55,107],[14,320,114],[14,319,321],[14,318,322],[8,10,116],[14,263,324],[14,195,325],[8,23,116],[8,32,116],[8,40,122],[14,328,329],[14,327,330],[14,326,331],[14,323,332],[14,315,333],[14,300,334],[8,40,13],[14,336,22],[14,132,27],[14,24,338],[14,337,339],[14,133,209],[14,215,280],[14,141,342],[14,43,343],[14,341,344],[14,340,345],[14,222,286],[14,149,347],[14,52,348],[8,16,57],[14,157,228],[14,66,351],[14,350,352],[8,10,71],[14,293,354],[14,353,355],[14,349,356],[14,346,357],[8,63,71],[14,359,83],[14,240,302],[14,170,361],[14,360,362],[8,63,84],[8,34,84],[8,10,91],[14,365,366],[14,364,367],[14,181,250],[14,97,369],[14,368,370],[14,363,371],[8,16,103],[14,311,373],[8,26,103],[8,38,103],[8,21,107],[14,376,377],[14,375,378],[14,374,379],[14,196,264],[14,115,381],[8,63,116],[8,34,116],[14,383,384],[14,324,385],[14,382,386],[14,380,387],[14,372,388],[14,358,389],[14,39,140],[14,138,391],[14,36,392],[14,214,43],[14,394,343],[14,393,395],[14,54,151],[14,287,350],[14,223,398],[14,397,399],[14,231,294],[14,160,401],[14,69,402],[8,26,71],[14,354,404],[14,403,405],[14,400,406],[14,396,407],[14,85,171],[14,303,364],[14,241,410],[14,409,411],[8,137,84],[8,16,91],[14,413,414],[14,182,251],[14,98,416],[14,415,417],[14,412,418],[14,316,373],[8,73,103],[8,53,103],[8,23,107],[14,422,423],[14,421,424],[14,420,425],[14,197,265],[14,117,427],[8,137,116],[14,383,429],[14,327,430],[14,428,431],[14,426,432],[14,419,433],[14,408,434],[14,44,49],[14,146,285],[14,436,437],[14,220,52],[14,439,348],[14,438,440],[14,232,295],[14,161,442],[14,72,443],[14,359,404],[14,444,445],[14,400,446],[14,441,447],[14,172,242],[14,86,449],[14,307,365],[14,450,451],[8,55,91],[14,413,453],[14,187,256],[14,104,455],[14,454,456],[14,452,457],[14,317,375],[8,150,103],[8,63,107],[14,460,461],[14,421,462],[14,459,463],[14,200,268],[14,120,465],[14,384,429],[14,328,467],[14,466,468],[14,464,469],[14,458,470],[14,448,471],[14,336,58],[14,155,64],[14,62,474],[14,473,475],[14,291,352],[14,476,477],[14,293,69],[14,479,402],[14,354,72],[14,481,443],[14,480,482],[14,478,483],[14,176,246],[14,90,485],[14,445,486],[14,366,414],[14,308,488],[14,453,105],[14,489,490],[14,487,491],[14,188,257],[14,376,422],[14,319,494],[14,493,495],[8,26,107],[14,460,497],[14,121,201],[14,269,329],[14,499,500],[14,498,501],[14,496,502],[14,492,503],[14,484,504],[14,74,80],[14,506,167],[14,83,362],[14,306,508],[14,507,509],[14,510,84],[14,453,108],[14,190,259],[14,512,513],[14,320,377],[14,461,497],[14,423,516],[14,515,517],[14,514,518],[14,489,519],[14,511,520],[14,177,96],[14,94,522],[14,313,370],[14,523,524],[14,417,103],[14,525,526],[14,108,513],[14,528,518],[14,527,529],[14,336,111],[14,114,195],[14,191,532],[14,531,533],[14,263,382],[14,535,116],[14,534,536],[14,537,329]],[129,207,275,335,390,435,472,505,521,530,538]]],
+14:[13,[[[4,0,1],[1,2,3],[8,8,9],[1,4,5],[1,6,7],[8,11,12],[8,10,13],[2,0,1],[8,15,9],[8,16,13],[1,0,1],[4,2,3],[8,18,19],[8,20,13],[14,17,21],[14,14,22],[8,8,19],[8,24,13],[8,0,1],[8,26,19],[8,27,13],[2,2,3],[8,15,29],[8,30,13],[14,28,31],[14,25,32],[14,23,33],[8,26,29],[8,35,13],[8,2,3],[8,8,37],[8,38,13],[8,18,9],[4,4,5],[8,41,12],[8,40,42],[14,39,43],[14,36,44],[8,20,42],[8,24,42],[8,27,42],[14,47,48],[14,46,49],[14,45,50],[14,34,51],[8,30,42],[8,15,37],[8,54,42],[8,26,9],[2,4,5],[8,57,12],[8,56,58],[14,55,59],[14,53,60],[8,20,58],[8,15,19],[8,63,58],[8,8,29],[8,65,58],[14,64,66],[14,62,67],[14,61,68],[8,38,58],[8,4,5],[8,71,12],[8,16,72],[8,18,29],[8,74,72],[14,73,75],[14,70,76],[8,65,72],[8,35,72],[14,78,79],[8,54,72],[8,11,6],[8,16,82],[14,81,83],[14,80,84],[14,77,85],[14,69,86],[14,52,87],[8,27,82],[8,38,82],[8,41,6],[8,20,91],[14,90,92],[14,89,93],[8,24,91],[8,27,91],[8,30,91],[14,96,97],[14,95,98],[14,94,99],[8,54,91],[8,57,6],[8,56,102],[8,65,102],[14,103,104],[14,101,105],[8,71,6],[8,40,107],[8,74,107],[14,108,109],[8,65,107],[8,35,107],[14,111,112],[14,110,113],[14,106,114],[14,100,115],[8,54,107],[8,11,7],[8,16,118],[8,27,118],[14,119,120],[14,117,121],[8,38,118],[8,41,7],[8,20,124],[8,18,37],[8,126,124],[14,125,127],[14,123,128],[14,122,129],[8,57,7],[8,24,131],[8,63,131],[8,74,131],[14,133,134],[14,132,135],[8,35,131],[8,26,37],[8,138,131],[14,137,139],[8,71,7],[8,20,141],[8,24,141],[14,142,143],[14,140,144],[14,136,145],[14,130,146],[14,116,147],[14,88,148],[8,40,13],[8,56,13],[14,14,151],[14,150,152],[8,63,13],[8,74,13],[14,154,155],[14,21,156],[14,153,157],[8,126,13],[8,54,13],[14,159,160],[14,31,161],[8,10,42],[8,63,42],[14,46,164],[14,163,165],[14,162,166],[14,158,167],[8,74,42],[8,35,42],[8,138,42],[14,170,171],[14,169,172],[8,24,58],[8,27,58],[14,174,175],[14,59,176],[14,173,177],[8,30,58],[8,54,58],[8,56,72],[14,180,181],[14,179,182],[8,30,72],[14,75,184],[8,126,72],[8,138,72],[14,186,187],[14,185,188],[14,183,189],[14,178,190],[14,168,191],[8,56,82],[8,74,82],[8,54,82],[14,194,195],[14,193,196],[8,63,91],[8,74,91],[14,198,199],[14,92,200],[14,197,201],[8,35,91],[8,138,91],[8,20,102],[14,204,205],[14,203,206],[8,30,102],[8,10,107],[14,208,209],[8,30,107],[14,109,211],[14,210,212],[14,207,213],[14,202,214],[8,126,107],[8,138,107],[8,56,118],[14,217,218],[14,216,219],[8,74,118],[8,54,118],[8,24,124],[14,222,223],[14,221,224],[14,220,225],[8,38,124],[8,27,131],[14,132,228],[14,227,229],[8,65,131],[8,126,131],[14,231,232],[8,40,141],[14,234,143],[14,233,235],[14,230,236],[14,226,237],[14,215,238],[14,192,239],[14,151,25],[14,17,241],[8,65,13],[14,243,36],[14,154,244],[14,242,245],[8,138,13],[8,16,42],[14,247,248],[14,159,249],[8,65,42],[14,164,251],[14,47,252],[14,250,253],[14,246,254],[8,126,42],[8,40,58],[14,257,62],[14,256,258],[8,74,58],[8,35,58],[14,260,261],[14,174,262],[14,259,263],[8,138,58],[8,20,72],[14,266,78],[14,265,267],[8,38,72],[14,184,269],[8,40,82],[8,20,82],[14,271,272],[14,270,273],[14,268,274],[14,264,275],[14,255,276],[8,65,82],[8,138,82],[14,279,95],[14,278,280],[8,65,91],[8,126,91],[14,282,283],[14,198,284],[14,281,285],[8,40,102],[8,24,102],[8,35,102],[14,288,289],[14,287,290],[8,16,107],[14,111,211],[14,292,293],[14,291,294],[14,286,295],[8,38,107],[8,40,118],[8,20,118],[14,298,299],[14,297,300],[8,65,118],[8,138,118],[8,63,124],[14,303,304],[14,302,305],[14,301,306],[8,54,124],[14,133,228],[14,308,309],[8,30,131],[8,38,131],[14,311,312],[8,10,141],[14,314,143],[14,313,315],[14,310,316],[14,307,317],[14,296,318],[14,277,319],[14,17,151],[14,14,321],[14,155,243],[14,28,323],[14,322,324],[14,160,247],[14,39,326],[8,56,42],[14,48,169],[14,328,329],[14,327,330],[14,325,331],[8,38,42],[8,10,58],[14,333,334],[14,251,335],[14,175,260],[14,64,337],[14,336,338],[8,126,58],[8,40,72],[8,24,72],[14,341,342],[14,340,343],[14,79,186],[8,10,82],[14,269,346],[14,345,347],[14,344,348],[14,339,349],[14,332,350],[8,24,82],[8,30,82],[8,40,91],[14,353,354],[14,352,355],[14,199,282],[14,96,357],[14,356,358],[8,38,91],[8,10,102],[8,63,102],[14,361,362],[14,360,363],[8,126,102],[8,56,107],[14,366,112],[14,365,367],[14,364,368],[14,359,369],[8,10,118],[14,297,371],[14,216,372],[8,24,118],[8,30,118],[8,40,124],[14,375,376],[14,374,377],[14,373,378],[8,27,124],[8,138,124],[14,381,134],[14,380,382],[14,231,311],[8,54,131],[8,16,141],[14,385,386],[14,384,387],[14,383,388],[14,379,389],[14,370,390],[14,351,391],[14,25,154],[14,21,393],[14,394,324],[14,163,248],[14,43,396],[14,53,170],[14,328,398],[14,397,399],[14,395,400],[8,16,58],[14,333,402],[14,256,403],[14,179,261],[14,66,405],[14,404,406],[8,10,72],[8,63,72],[14,408,409],[14,340,410],[14,81,187],[14,271,346],[14,412,413],[14,411,414],[14,407,415],[14,401,416],[8,63,82],[8,35,82],[8,10,91],[14,419,420],[14,418,421],[14,203,283],[14,97,423],[14,422,424],[8,16,102],[8,27,102],[14,426,427],[14,360,428],[8,38,102],[8,20,107],[14,431,117],[14,430,432],[14,429,433],[14,425,434],[14,298,371],[14,217,436],[8,63,118],[8,35,118],[8,10,124],[14,439,440],[14,438,441],[14,437,442],[8,74,124],[8,40,131],[14,445,137],[14,444,446],[14,232,312],[8,56,141],[14,385,449],[14,448,450],[14,447,451],[14,443,452],[14,435,453],[14,417,454],[14,36,159],[14,31,456],[14,457,327],[14,171,257],[14,55,459],[14,328,460],[14,397,461],[14,458,462],[14,334,402],[14,180,265],[14,70,465],[14,464,466],[8,27,72],[14,408,468],[14,341,469],[14,83,193],[14,272,352],[14,471,472],[14,470,473],[14,467,474],[14,463,475],[8,126,82],[8,16,91],[14,477,478],[14,418,479],[14,204,287],[14,101,481],[14,480,482],[8,74,102],[14,426,484],[14,361,485],[8,54,102],[8,24,107],[14,488,119],[14,487,489],[14,486,490],[14,483,491],[14,299,374],[14,218,493],[8,126,118],[8,16,124],[14,495,496],[14,438,497],[14,494,498],[8,65,124],[8,10,131],[14,501,139],[14,500,502],[14,234,314],[14,386,449],[14,504,505],[14,503,506],[14,499,507],[14,492,508],[14,476,509],[14,150,46],[14,164,48],[14,47,512],[14,511,513],[14,251,53],[14,169,515],[14,170,404],[14,516,517],[14,514,518],[14,334,73],[14,460,520],[14,266,342],[14,181,522],[14,468,89],[14,409,524],[14,523,525],[14,521,526],[14,519,527],[14,278,353],[14,194,529],[8,56,91],[14,477,531],[14,419,532],[14,530,533],[14,288,362],[14,205,535],[14,103,536],[14,427,484],[14,537,538],[14,534,539],[8,138,102],[8,63,107],[14,542,120],[14,541,543],[14,302,375],[14,221,545],[14,544,546],[8,56,124],[14,495,548],[14,439,549],[8,30,124],[8,16,131],[14,552,142],[14,551,553],[14,550,554],[14,547,555],[14,540,556],[14,528,557],[14,59,62],[14,174,338],[14,559,560],[14,340,70],[14,406,562],[14,561,563],[14,408,73],[14,341,565],[14,465,566],[14,468,90],[14,409,568],[14,523,569],[14,567,570],[14,564,571],[14,195,279],[14,420,478],[14,354,574],[14,573,575],[14,531,104],[14,208,289],[14,430,487],[14,365,579],[14,578,580],[14,577,581],[14,576,582],[8,27,107],[14,541,584],[14,222,303],[14,123,586],[14,585,587],[14,440,496],[14,376,589],[8,35,124],[8,56,131],[14,591,592],[14,548,593],[14,590,594],[14,588,595],[14,583,596],[14,572,597],[14,75,78],[14,184,345],[14,599,600],[14,269,412],[14,602,82],[14,601,603],[14,108,209],[14,531,605],[14,366,431],[14,292,607],[14,606,608],[14,576,609],[14,542,584],[14,488,611],[14,223,304],[14,125,613],[14,612,614],[14,444,500],[14,380,616],[8,20,131],[14,591,618],[14,551,619],[14,617,620],[14,615,621],[14,610,622],[14,604,623],[14,92,95],[14,198,358],[14,625,626],[14,360,101],[14,424,628],[14,627,629],[14,481,102],[14,630,631],[14,605,608],[14,227,308],[14,127,634],[14,612,635],[14,445,501],[14,381,637],[14,592,618],[14,552,639],[14,638,640],[14,636,641],[14,633,642],[14,632,643],[14,109,111],[14,112,216],[14,211,646],[14,645,647],[14,117,217],[14,297,649],[14,650,118],[14,648,651],[14,124,641],[14,652,653],[14,150,132],[14,655,309],[14,134,231],[14,311,137],[14,657,658],[14,656,659],[14,385,139],[14,448,661],[14,449,142],[14,386,663],[14,504,664],[14,662,665],[14,660,666]],[149,240,320,392,455,510,558,598,624,644,654,667]]],
+15:[14,[[[4,0,1],[1,2,3],[8,8,9],[1,4,5],[1,6,7],[8,11,12],[8,10,13],[2,0,1],[8,15,9],[8,16,13],[1,0,1],[4,2,3],[8,18,19],[8,20,13],[14,17,21],[14,14,22],[8,8,19],[8,24,13],[8,0,1],[8,26,19],[8,27,13],[14,25,28],[2,2,3],[8,15,30],[8,31,13],[8,26,30],[8,33,13],[14,32,34],[14,29,35],[14,23,36],[8,2,3],[8,8,38],[8,39,13],[8,18,9],[4,4,5],[8,42,12],[8,41,43],[8,20,43],[14,44,45],[14,40,46],[8,24,43],[8,27,43],[14,48,49],[8,31,43],[8,15,38],[8,52,43],[14,51,53],[14,50,54],[14,47,55],[14,37,56],[8,26,9],[2,4,5],[8,59,12],[8,58,60],[8,20,60],[8,15,19],[8,63,60],[14,62,64],[14,61,65],[8,8,30],[8,67,60],[8,39,60],[14,68,69],[8,4,5],[8,71,12],[8,16,72],[8,18,30],[8,74,72],[14,73,75],[14,70,76],[14,66,77],[8,67,72],[8,33,72],[14,79,80],[8,52,72],[4,6,7],[8,11,83],[8,16,84],[14,82,85],[14,81,86],[8,27,84],[8,39,84],[14,88,89],[8,42,83],[8,20,91],[8,24,91],[14,92,93],[14,90,94],[14,87,95],[14,78,96],[14,57,97],[8,27,91],[8,31,91],[8,52,91],[14,100,101],[14,99,102],[8,59,83],[8,58,104],[8,67,104],[14,105,106],[8,71,83],[8,41,108],[8,74,108],[14,109,110],[14,107,111],[14,103,112],[8,67,108],[8,33,108],[14,114,115],[8,52,108],[2,6,7],[8,11,118],[8,16,119],[14,117,120],[14,116,121],[8,27,119],[8,39,119],[14,123,124],[8,42,118],[8,20,126],[8,18,38],[8,128,126],[14,127,129],[14,125,130],[14,122,131],[14,113,132],[8,59,118],[8,24,134],[8,63,134],[8,74,134],[14,136,137],[14,135,138],[8,33,134],[8,26,38],[8,141,134],[14,140,142],[8,71,118],[8,20,144],[8,31,144],[14,145,146],[14,143,147],[14,139,148],[8,6,7],[8,11,150],[8,10,151],[8,67,151],[14,152,153],[8,42,150],[8,16,155],[8,128,155],[14,156,157],[14,154,158],[8,39,155],[8,141,155],[14,160,161],[8,59,150],[8,16,163],[8,58,163],[14,164,165],[14,162,166],[14,159,167],[14,149,168],[14,133,169],[14,98,170],[8,41,13],[8,58,13],[14,14,173],[14,172,174],[8,63,13],[14,21,176],[8,74,13],[14,178,32],[14,177,179],[14,175,180],[8,128,13],[8,52,13],[8,10,43],[14,183,184],[14,182,185],[8,63,43],[14,45,187],[8,74,43],[8,33,43],[14,189,190],[14,188,191],[14,186,192],[14,181,193],[8,141,43],[8,24,60],[14,61,196],[14,195,197],[8,27,60],[8,31,60],[14,199,200],[8,52,60],[8,58,72],[14,202,203],[14,201,204],[14,198,205],[8,31,72],[14,75,207],[8,128,72],[8,141,72],[14,209,210],[14,208,211],[8,58,84],[8,74,84],[14,213,214],[8,52,84],[14,216,92],[14,215,217],[14,212,218],[14,206,219],[14,194,220],[8,63,91],[8,74,91],[8,33,91],[14,223,224],[14,222,225],[8,141,91],[8,20,104],[14,227,228],[8,31,104],[8,10,108],[14,230,231],[14,229,232],[14,226,233],[8,31,108],[14,110,235],[8,128,108],[8,141,108],[14,237,238],[14,236,239],[8,58,119],[8,74,119],[14,241,242],[8,52,119],[8,24,126],[14,244,245],[14,243,246],[14,240,247],[14,234,248],[8,39,126],[8,27,134],[14,135,251],[14,250,252],[8,67,134],[8,128,134],[14,254,255],[8,41,144],[8,24,144],[14,257,258],[14,256,259],[14,253,260],[8,33,144],[8,16,151],[14,262,263],[8,31,151],[8,58,155],[14,265,266],[14,264,267],[8,52,155],[14,157,269],[8,41,163],[14,271,165],[14,270,272],[14,268,273],[14,261,274],[14,249,275],[14,221,276],[14,173,25],[14,17,278],[8,67,13],[14,176,280],[14,34,182],[14,281,282],[14,279,283],[8,141,13],[8,16,43],[14,286,48],[14,285,287],[8,67,43],[14,187,289],[8,128,43],[8,41,60],[14,291,292],[14,290,293],[14,288,294],[14,284,295],[8,74,60],[14,196,297],[14,62,298],[8,33,60],[8,141,60],[14,300,301],[8,20,72],[14,303,79],[14,302,304],[14,299,305],[8,39,72],[14,207,307],[8,41,84],[8,20,84],[14,309,310],[14,308,311],[8,67,84],[8,141,84],[14,313,314],[14,93,222],[14,315,316],[14,312,317],[14,306,318],[14,296,319],[8,67,91],[8,128,91],[8,41,104],[14,322,323],[14,321,324],[8,24,104],[8,33,104],[14,326,327],[8,16,108],[14,329,114],[14,328,330],[14,325,331],[8,39,108],[8,41,119],[14,333,334],[14,235,335],[8,20,119],[8,67,119],[14,337,338],[8,141,119],[8,63,126],[14,340,341],[14,339,342],[14,336,343],[14,332,344],[8,52,126],[14,136,251],[14,346,347],[8,31,134],[8,39,134],[14,349,350],[8,10,144],[8,63,144],[14,352,353],[14,351,354],[14,348,355],[8,128,144],[8,58,151],[14,357,358],[8,33,151],[8,20,155],[14,360,361],[14,359,362],[14,160,269],[8,10,163],[14,365,165],[14,364,366],[14,363,367],[14,356,368],[14,345,369],[14,320,370],[14,17,173],[14,14,372],[14,28,178],[14,280,40],[14,374,375],[14,373,376],[8,58,43],[14,285,378],[14,183,379],[14,189,289],[14,49,381],[8,39,43],[14,382,383],[14,380,384],[14,377,385],[8,10,60],[14,199,297],[14,64,388],[14,387,389],[8,128,60],[8,41,72],[8,24,72],[14,392,393],[14,391,394],[14,390,395],[14,209,307],[14,80,397],[8,10,84],[14,398,399],[8,24,84],[8,31,84],[14,401,402],[8,41,91],[14,404,99],[14,403,405],[14,400,406],[14,396,407],[14,386,408],[8,39,91],[14,321,410],[14,223,411],[8,10,104],[8,63,104],[14,413,414],[8,128,104],[8,58,108],[14,416,417],[14,415,418],[14,412,419],[14,237,333],[14,115,421],[8,10,119],[8,24,119],[14,423,424],[8,31,119],[8,41,126],[14,426,427],[14,425,428],[14,422,429],[14,420,430],[8,27,126],[8,141,126],[14,433,137],[14,432,434],[14,254,349],[8,52,134],[8,16,144],[14,437,438],[14,436,439],[14,435,440],[8,27,144],[8,39,144],[14,442,443],[8,20,151],[8,128,151],[14,445,446],[14,444,447],[8,24,155],[14,449,161],[14,271,365],[14,450,451],[14,448,452],[14,441,453],[14,431,454],[14,409,455],[14,21,25],[14,172,457],[14,176,28],[14,178,280],[14,459,460],[14,458,461],[14,184,286],[14,44,463],[14,378,51],[14,190,291],[14,465,466],[14,464,467],[14,462,468],[8,16,60],[14,470,68],[14,383,471],[14,200,300],[8,10,72],[14,391,474],[14,473,475],[14,472,476],[8,63,72],[14,210,309],[14,82,479],[14,478,480],[8,63,84],[8,33,84],[14,482,483],[14,399,484],[14,481,485],[14,477,486],[14,469,487],[8,10,91],[14,224,322],[14,100,490],[14,489,491],[8,16,104],[8,27,104],[14,493,494],[14,410,495],[14,492,496],[8,39,104],[8,20,108],[14,499,117],[14,498,500],[14,238,334],[8,63,119],[14,423,503],[14,502,504],[14,501,505],[14,497,506],[8,33,119],[8,10,126],[8,74,126],[14,509,510],[14,508,511],[8,41,134],[14,513,140],[14,255,350],[14,514,515],[14,512,516],[8,58,144],[14,437,518],[8,74,144],[8,52,144],[14,520,521],[14,519,522],[8,24,151],[8,39,151],[14,524,525],[8,63,155],[14,527,164],[14,526,528],[14,523,529],[14,517,530],[14,507,531],[14,488,532],[14,32,282],[14,40,380],[14,534,535],[14,195,292],[14,53,537],[14,464,538],[14,536,539],[14,470,69],[14,387,541],[14,202,301],[14,392,474],[14,543,544],[14,542,545],[8,27,72],[14,85,213],[14,547,548],[14,310,401],[8,128,84],[14,482,551],[14,550,552],[14,549,553],[14,546,554],[14,540,555],[8,16,91],[14,227,323],[14,101,558],[14,557,559],[8,74,104],[14,493,561],[14,413,562],[14,560,563],[8,52,104],[8,24,108],[14,566,120],[14,565,567],[14,241,337],[14,424,503],[14,569,570],[14,568,571],[14,564,572],[8,128,119],[8,16,126],[8,67,126],[14,575,576],[14,574,577],[8,10,134],[14,579,142],[14,257,352],[14,580,581],[14,578,582],[8,67,144],[14,518,584],[14,438,585],[8,141,144],[8,63,151],[14,587,588],[8,52,151],[8,27,155],[14,590,591],[14,589,592],[14,586,593],[14,583,594],[14,573,595],[14,556,596],[14,48,187],[14,45,598],[14,599,382],[14,51,466],[14,383,53],[14,602,537],[14,601,603],[14,600,604],[14,470,73],[14,387,606],[14,203,303],[14,393,478],[14,608,609],[14,607,610],[14,547,88],[14,214,313],[14,402,483],[14,613,614],[14,615,551],[14,612,616],[14,611,617],[14,605,618],[8,58,91],[14,620,105],[14,228,326],[14,414,494],[14,622,623],[14,624,561],[14,621,625],[8,141,104],[8,63,108],[14,628,123],[14,627,629],[14,242,338],[14,426,508],[14,631,632],[14,630,633],[14,626,634],[8,58,126],[8,31,126],[14,636,637],[14,574,638],[8,16,134],[14,640,145],[14,258,353],[14,641,642],[14,639,643],[14,520,584],[14,442,645],[8,41,151],[8,27,151],[14,647,648],[8,141,151],[8,74,155],[14,650,651],[14,649,652],[14,646,653],[14,644,654],[14,635,655],[14,619,656],[14,61,299],[14,658,389],[14,68,473],[14,391,69],[14,661,543],[14,660,662],[14,659,663],[14,474,73],[14,392,665],[14,666,610],[14,89,216],[14,547,668],[14,314,404],[14,489,557],[14,670,671],[14,669,672],[14,667,673],[14,664,674],[14,106,230],[14,620,676],[14,327,416],[14,498,565],[14,678,679],[14,677,680],[8,27,108],[14,682,124],[14,627,683],[14,340,427],[14,509,575],[14,685,686],[14,244,687],[14,684,688],[14,681,689],[8,33,126],[14,636,691],[8,58,134],[14,693,146],[14,694,262],[14,692,695],[14,357,443],[14,521,587],[14,697,698],[8,74,151],[14,647,700],[8,41,155],[8,67,155],[14,702,703],[14,701,704],[14,699,705],[14,696,706],[14,690,707],[14,675,708],[14,79,207],[14,75,710],[14,711,398],[14,480,84],[14,712,713],[14,714,672],[14,109,231],[14,620,716],[14,329,417],[14,499,566],[14,718,719],[14,717,720],[14,682,127],[14,628,722],[14,341,432],[14,510,576],[14,724,725],[14,245,726],[14,723,727],[14,721,728],[14,637,691],[8,20,134],[14,731,152],[14,732,263],[14,730,733],[14,358,445],[14,524,588],[14,735,736],[14,648,700],[8,10,155],[8,31,155],[14,739,740],[14,738,741],[14,737,742],[14,734,743],[14,729,744],[14,715,745],[14,92,316],[14,99,412],[14,747,748],[14,491,559],[14,749,750],[14,751,104],[14,716,720],[14,682,129],[14,628,754],[14,250,346],[14,433,513],[14,756,757],[14,755,758],[14,753,759],[14,640,693],[14,579,761],[14,731,153],[14,265,360],[14,763,764],[14,762,765],[14,525,590],[14,446,767],[14,650,702],[8,33,155],[14,739,770],[14,769,771],[14,768,772],[14,766,773],[14,760,774],[14,752,775],[14,114,235],[14,110,777],[14,778,422],[14,117,502],[14,780,119],[14,779,781],[14,782,126],[14,731,156],[14,266,361],[14,784,785],[14,762,786],[14,527,591],[14,449,788],[14,651,703],[14,740,770],[14,790,791],[14,789,792],[14,787,793],[14,513,794],[14,783,795],[14,135,347],[14,137,436],[14,797,798],[14,140,515],[14,437,142],[14,800,801],[14,799,802],[14,803,144],[14,739,156],[14,805,785],[14,702,806],[14,807,793],[14,151,808],[14,804,809],[14,172,157],[14,811,364],[14,161,271],[14,365,164],[14,813,814],[14,812,815]],[171,277,371,456,533,597,657,709,746,776,796,810,816]]],
+16:[15,[[[4,0,1],[1,2,3],[8,9,10],[1,4,5],[1,7,8],[2,6,13],[8,12,14],[8,11,15],[2,0,1],[8,17,10],[8,18,15],[14,16,19],[1,0,1],[4,2,3],[8,21,22],[8,23,15],[8,9,22],[8,25,15],[14,24,26],[14,20,27],[8,0,1],[8,29,22],[8,30,15],[2,2,3],[8,17,32],[8,33,15],[14,31,34],[8,29,32],[8,36,15],[8,2,3],[8,9,38],[8,39,15],[14,37,40],[14,35,41],[14,28,42],[8,21,10],[4,4,5],[8,45,14],[8,44,46],[8,23,46],[14,47,48],[8,25,46],[8,30,46],[14,50,51],[14,49,52],[8,33,46],[8,17,38],[8,55,46],[14,54,56],[8,29,10],[2,4,5],[8,59,14],[8,58,60],[8,23,60],[14,61,62],[14,57,63],[14,53,64],[14,43,65],[8,17,22],[8,67,60],[8,9,32],[8,69,60],[14,68,70],[8,39,60],[8,4,5],[8,73,14],[8,18,74],[14,72,75],[14,71,76],[8,21,32],[8,78,74],[8,69,74],[14,79,80],[8,36,74],[8,55,74],[14,82,83],[14,81,84],[14,77,85],[8,6,13],[8,12,87],[8,18,88],[8,30,88],[14,89,90],[8,39,88],[8,45,87],[8,23,93],[14,92,94],[14,91,95],[8,25,93],[8,30,93],[14,97,98],[8,33,93],[8,55,93],[8,59,87],[8,58,102],[14,101,103],[14,100,104],[14,99,105],[14,96,106],[14,86,107],[14,66,108],[8,69,102],[8,73,87],[8,44,111],[14,110,112],[8,78,111],[8,69,111],[14,114,115],[14,113,116],[8,36,111],[8,55,111],[14,118,119],[2,6,7],[8,12,121],[8,18,122],[8,30,122],[14,123,124],[14,120,125],[14,117,126],[8,39,122],[8,45,121],[8,23,129],[14,128,130],[8,21,38],[8,132,129],[8,59,121],[8,25,134],[14,133,135],[14,131,136],[8,67,134],[8,78,134],[14,138,139],[8,36,134],[8,29,38],[8,142,134],[14,141,143],[14,140,144],[14,137,145],[14,127,146],[8,73,121],[8,23,148],[8,33,148],[14,149,150],[8,6,7],[8,12,152],[8,11,153],[8,69,153],[14,154,155],[14,151,156],[8,45,152],[8,18,158],[8,132,158],[14,159,160],[8,39,158],[8,142,158],[14,162,163],[14,161,164],[14,157,165],[8,59,152],[8,18,167],[8,67,167],[14,168,169],[8,36,167],[8,73,152],[8,11,172],[14,171,173],[14,170,174],[8,78,172],[8,12,8],[8,44,177],[14,176,178],[8,69,177],[8,45,8],[8,58,181],[8,132,181],[14,182,183],[14,180,184],[14,179,185],[14,175,186],[14,166,187],[14,147,188],[14,109,189],[8,58,15],[14,16,191],[8,67,15],[14,24,193],[14,192,194],[8,78,15],[14,196,34],[8,132,15],[8,55,15],[14,198,199],[14,197,200],[14,195,201],[8,11,46],[14,203,48],[8,67,46],[8,78,46],[14,205,206],[14,204,207],[8,36,46],[8,142,46],[14,209,210],[8,25,60],[14,61,212],[14,211,213],[14,208,214],[14,202,215],[8,30,60],[8,33,60],[14,217,218],[8,55,60],[8,58,74],[14,220,221],[14,219,222],[8,33,74],[14,79,224],[8,132,74],[8,142,74],[14,226,227],[14,225,228],[14,223,229],[8,58,88],[8,78,88],[14,231,232],[8,55,88],[14,234,94],[14,233,235],[8,67,93],[8,78,93],[14,237,238],[8,36,93],[8,142,93],[8,23,102],[14,241,242],[14,240,243],[14,239,244],[14,236,245],[14,230,246],[14,216,247],[8,33,102],[8,11,111],[14,249,250],[8,33,111],[14,114,252],[14,251,253],[8,132,111],[8,142,111],[14,255,256],[8,58,122],[8,78,122],[14,258,259],[14,257,260],[14,254,261],[8,55,122],[8,25,129],[14,263,264],[8,39,129],[14,266,135],[14,265,267],[8,30,134],[8,69,134],[14,269,270],[8,132,134],[8,44,148],[14,272,273],[14,271,274],[14,268,275],[14,262,276],[8,25,148],[8,36,148],[14,278,279],[8,18,153],[8,33,153],[14,281,282],[14,280,283],[8,58,158],[14,285,160],[8,55,158],[8,44,167],[14,287,288],[14,286,289],[14,284,290],[8,58,167],[8,30,167],[14,292,293],[8,132,167],[8,18,172],[14,295,296],[14,294,297],[8,69,172],[8,11,177],[14,299,300],[8,33,177],[8,23,181],[14,303,183],[14,302,304],[14,301,305],[14,298,306],[14,291,307],[14,277,308],[14,248,309],[14,19,191],[14,26,193],[14,311,312],[8,69,15],[14,314,37],[8,142,15],[14,198,316],[14,315,317],[14,313,318],[8,18,46],[14,320,50],[8,69,46],[14,205,322],[14,321,323],[8,132,46],[8,44,60],[14,325,326],[14,62,212],[14,327,328],[14,324,329],[14,319,330],[8,78,60],[8,36,60],[14,332,333],[8,142,60],[8,23,74],[14,335,336],[14,334,337],[14,80,224],[8,39,74],[8,44,88],[14,340,341],[14,339,342],[14,338,343],[8,23,88],[8,69,88],[14,345,346],[8,142,88],[14,348,97],[14,347,349],[8,69,93],[14,237,351],[8,132,93],[8,44,102],[8,25,102],[14,354,355],[14,353,356],[14,352,357],[14,350,358],[14,344,359],[14,331,360],[8,36,102],[8,18,111],[14,362,363],[14,115,252],[14,364,365],[8,39,111],[8,44,122],[14,367,368],[8,23,122],[8,69,122],[14,370,371],[14,369,372],[14,366,373],[8,142,122],[8,67,129],[14,375,376],[8,55,129],[14,378,138],[14,377,379],[8,33,134],[14,269,381],[8,39,134],[8,11,148],[14,383,384],[14,382,385],[14,380,386],[14,374,387],[8,67,148],[8,132,148],[14,389,390],[8,58,153],[8,36,153],[14,392,393],[14,391,394],[8,23,158],[14,396,162],[8,11,167],[14,287,398],[14,397,399],[14,395,400],[8,23,167],[8,78,167],[14,402,403],[8,39,167],[8,58,172],[14,405,406],[14,404,407],[8,33,172],[8,18,177],[14,409,410],[8,36,177],[8,25,181],[14,413,183],[14,412,414],[14,411,415],[14,408,416],[14,401,417],[14,388,418],[14,361,419],[14,191,31],[14,20,421],[14,196,314],[14,40,199],[14,423,424],[14,422,425],[8,58,46],[14,316,427],[14,51,206],[14,428,429],[8,39,46],[14,322,431],[8,11,60],[14,433,68],[14,432,434],[14,430,435],[14,426,436],[14,217,332],[8,132,60],[8,44,74],[14,439,440],[14,438,441],[8,25,74],[14,443,82],[14,226,340],[14,444,445],[14,442,446],[8,11,88],[8,25,88],[14,448,449],[8,33,88],[8,44,93],[14,451,452],[14,450,453],[14,98,238],[8,39,93],[8,11,102],[14,456,457],[14,351,458],[14,455,459],[14,454,460],[14,447,461],[14,437,462],[8,67,102],[8,132,102],[14,464,465],[8,58,111],[14,467,118],[14,466,468],[14,255,367],[8,11,122],[8,25,122],[14,471,472],[14,470,473],[14,469,474],[8,33,122],[8,44,129],[14,476,477],[8,30,129],[8,142,129],[14,479,480],[14,478,481],[14,139,270],[8,55,134],[14,381,484],[14,483,485],[14,482,486],[14,475,487],[8,18,148],[8,30,148],[14,489,490],[8,39,148],[8,23,153],[14,492,493],[14,491,494],[8,132,153],[8,25,158],[14,496,497],[14,163,288],[14,498,499],[14,495,500],[8,25,167],[14,398,502],[8,69,167],[8,55,167],[14,504,505],[14,503,506],[8,23,172],[8,36,172],[14,508,509],[8,58,177],[8,132,177],[8,67,181],[14,512,513],[14,511,514],[14,510,515],[14,507,516],[14,501,517],[14,488,518],[14,463,519],[14,193,31],[14,27,521],[14,47,203],[14,423,523],[14,522,524],[14,320,427],[14,54,209],[14,526,527],[14,325,431],[8,18,60],[14,530,70],[14,529,531],[14,528,532],[14,525,533],[14,218,333],[8,11,74],[14,439,536],[14,535,537],[8,67,74],[14,539,83],[14,227,341],[14,540,541],[14,538,542],[8,67,88],[14,448,544],[8,36,88],[8,11,93],[14,546,547],[14,545,548],[14,100,240],[8,18,102],[14,456,551],[14,353,552],[14,550,553],[14,549,554],[14,543,555],[14,534,556],[8,30,102],[8,39,102],[14,558,559],[8,23,111],[14,561,119],[14,560,562],[14,256,368],[8,67,122],[14,471,565],[14,564,566],[14,563,567],[8,36,122],[8,11,129],[14,569,570],[8,78,129],[8,44,134],[14,572,573],[14,571,574],[14,141,272],[14,383,484],[14,576,577],[14,575,578],[14,568,579],[8,58,148],[8,78,148],[14,581,582],[8,55,148],[8,25,153],[14,584,585],[14,583,586],[8,39,153],[8,67,158],[14,588,589],[14,168,292],[14,590,591],[14,587,592],[14,402,502],[8,33,167],[8,142,167],[14,595,596],[14,594,597],[8,25,172],[8,132,172],[14,599,600],[8,23,177],[8,39,177],[8,30,181],[14,603,604],[14,602,605],[14,601,606],[14,598,607],[14,593,608],[14,580,609],[14,557,610],[14,34,37],[14,198,40],[14,612,613],[14,199,316],[14,615,523],[14,614,616],[14,56,210],[14,526,618],[14,326,433],[14,530,72],[14,620,621],[14,619,622],[14,617,623],[14,220,335],[14,440,536],[14,625,626],[8,30,74],[14,628,89],[14,231,345],[14,629,630],[14,627,631],[14,449,544],[8,132,88],[8,18,93],[14,634,635],[14,633,636],[14,241,354],[14,457,551],[14,638,639],[14,101,640],[14,637,641],[14,632,642],[14,624,643],[8,78,102],[8,55,102],[14,645,646],[8,25,111],[14,648,123],[14,647,649],[14,258,370],[14,472,565],[14,651,652],[14,650,653],[8,132,122],[8,18,129],[14,655,656],[8,69,129],[8,11,134],[14,658,659],[14,657,660],[14,273,384],[14,489,581],[14,662,663],[14,143,664],[14,661,665],[14,654,666],[8,69,148],[8,142,148],[8,67,153],[14,669,670],[14,668,671],[8,55,153],[8,30,158],[14,673,674],[14,675,169],[14,672,676],[14,293,403],[14,504,595],[14,678,679],[8,44,172],[14,680,681],[8,67,172],[8,39,172],[14,683,684],[8,25,177],[8,55,177],[8,78,181],[14,687,688],[14,686,689],[14,685,690],[14,682,691],[14,677,692],[14,667,693],[14,644,694],[14,48,50],[14,205,51],[14,696,697],[14,206,322],[14,699,527],[14,698,700],[14,529,618],[14,530,75],[14,620,703],[14,702,704],[14,701,705],[14,221,336],[14,443,539],[14,707,708],[14,628,90],[14,232,346],[14,710,711],[14,709,712],[14,451,546],[8,58,93],[14,634,715],[14,714,716],[14,103,242],[14,464,558],[14,355,719],[14,718,720],[14,717,721],[14,713,722],[14,706,723],[8,142,102],[14,645,725],[8,67,111],[14,727,124],[14,726,728],[14,259,371],[14,476,569],[14,730,731],[14,729,732],[8,58,129],[14,655,734],[8,33,129],[8,18,134],[14,736,737],[14,735,738],[14,149,278],[14,389,490],[14,740,741],[14,739,742],[14,733,743],[14,582,668],[8,44,153],[8,30,153],[14,746,747],[14,745,748],[8,142,153],[8,78,158],[14,750,751],[14,171,295],[14,752,753],[14,749,754],[14,405,505],[14,596,681],[14,756,757],[8,30,172],[8,55,172],[14,759,760],[8,67,177],[8,142,177],[8,69,181],[14,763,764],[14,762,765],[14,761,766],[14,758,767],[14,755,768],[14,744,769],[14,724,770],[14,212,68],[14,63,772],[14,438,70],[14,773,774],[14,538,72],[14,627,75],[14,776,777],[14,775,778],[14,628,92],[14,234,348],[14,780,781],[14,709,782],[14,452,547],[14,635,715],[14,784,785],[14,110,249],[14,362,465],[14,559,646],[14,788,789],[14,787,790],[14,786,791],[14,783,792],[14,779,793],[8,30,111],[14,795,128],[14,725,796],[14,263,375],[14,477,570],[14,798,799],[14,797,800],[14,656,734],[8,36,129],[8,58,134],[14,803,804],[14,802,805],[14,150,279],[14,390,492],[14,807,808],[14,806,809],[14,801,810],[14,584,669],[8,78,153],[14,746,813],[14,812,814],[8,44,158],[8,69,158],[14,816,817],[14,173,296],[14,818,819],[14,815,820],[14,406,508],[14,599,683],[14,822,823],[8,142,172],[14,759,825],[8,30,177],[8,44,181],[8,33,181],[14,828,829],[14,827,830],[14,826,831],[14,824,832],[14,821,833],[14,811,834],[14,794,835],[14,224,82],[14,81,837],[14,83,227],[14,445,839],[14,838,840],[14,841,88],[14,112,250],[14,363,467],[14,843,844],[14,786,845],[14,842,846],[14,561,648],[14,727,795],[14,848,849],[14,130,264],[14,376,479],[14,851,852],[14,850,853],[14,572,658],[14,736,803],[14,855,856],[8,23,134],[14,857,858],[14,154,281],[14,860,392],[14,859,861],[14,854,862],[14,493,585],[14,670,747],[14,864,865],[14,866,813],[8,11,158],[8,33,158],[14,868,869],[14,176,299],[14,870,871],[14,867,872],[14,509,600],[14,684,760],[14,874,875],[14,409,876],[8,78,177],[8,11,181],[8,36,181],[14,879,880],[14,878,881],[14,825,882],[14,877,883],[14,873,884],[14,863,885],[14,847,886],[8,44,15],[14,888,94],[14,97,237],[14,889,890],[14,891,460],[14,554,101],[14,893,640],[14,892,894],[14,102,845],[14,895,896],[14,133,266],[14,378,480],[14,898,899],[14,850,900],[14,573,659],[14,737,804],[14,902,903],[14,858,155],[14,282,393],[14,905,906],[14,904,907],[14,901,908],[14,496,588],[14,673,750],[14,910,911],[14,816,868],[8,36,158],[14,914,178],[14,913,915],[14,912,916],[14,300,410],[14,511,602],[14,918,919],[14,686,762],[8,18,181],[14,878,922],[14,827,923],[14,921,924],[14,920,925],[14,917,926],[14,909,927],[14,897,928],[14,252,118],[14,116,930],[14,119,256],[14,470,932],[14,931,933],[14,934,122],[14,935,129],[14,858,159],[14,937,285],[14,904,938],[14,396,497],[14,589,674],[14,940,941],[14,751,817],[14,869,914],[14,943,944],[14,942,945],[14,946,180],[14,412,512],[14,603,687],[14,948,949],[14,302,950],[14,879,922],[14,828,952],[14,763,953],[14,951,954],[14,947,955],[14,939,956],[14,936,957],[14,888,135],[14,138,269],[14,959,960],[14,961,486],[14,578,143],[14,962,963],[14,148,153],[14,964,965],[14,159,285],[14,913,967],[14,182,303],[14,413,513],[14,969,970],[14,604,688],[14,829,880],[14,764,973],[14,972,974],[14,971,975],[14,946,976],[14,968,977],[14,966,978],[14,888,160],[14,162,287],[14,980,981],[14,499,167],[14,982,983],[14,984,172],[14,953,976],[14,177,986],[14,985,987]],[190,310,420,520,611,695,771,836,887,929,958,979,988]]],
+17:[16,[[[4,0,1],[1,2,3],[8,9,10],[1,4,5],[1,7,8],[2,6,13],[8,12,14],[8,11,15],[2,0,1],[8,17,10],[8,18,15],[14,16,19],[1,0,1],[4,2,3],[8,21,22],[8,23,15],[8,9,22],[8,25,15],[14,24,26],[14,20,27],[8,0,1],[8,29,22],[8,30,15],[2,2,3],[8,17,32],[8,33,15],[14,31,34],[8,29,32],[8,36,15],[8,2,3],[8,9,38],[8,39,15],[8,21,10],[4,4,5],[8,42,14],[8,41,43],[14,40,44],[14,37,45],[14,35,46],[14,28,47],[8,23,43],[8,25,43],[14,49,50],[8,30,43],[8,33,43],[8,17,38],[8,54,43],[14,53,55],[14,52,56],[14,51,57],[8,29,10],[2,4,5],[8,60,14],[8,59,61],[8,23,61],[14,62,63],[8,17,22],[8,65,61],[8,9,32],[8,67,61],[8,39,61],[14,68,69],[14,66,70],[14,64,71],[14,58,72],[14,48,73],[8,4,5],[8,75,14],[8,18,76],[8,21,32],[8,78,76],[14,77,79],[8,67,76],[8,36,76],[8,54,76],[14,82,83],[14,81,84],[14,80,85],[8,6,13],[8,12,87],[8,18,88],[8,30,88],[14,89,90],[8,39,88],[8,42,87],[8,23,93],[8,25,93],[14,94,95],[14,92,96],[14,91,97],[14,86,98],[8,30,93],[8,33,93],[14,100,101],[8,54,93],[8,60,87],[8,59,104],[8,67,104],[14,105,106],[14,103,107],[14,102,108],[8,75,87],[8,41,110],[8,78,110],[14,111,112],[8,67,110],[8,36,110],[8,54,110],[14,115,116],[14,114,117],[14,113,118],[14,109,119],[14,99,120],[14,74,121],[2,6,7],[8,12,123],[8,18,124],[8,30,124],[14,125,126],[8,39,124],[8,42,123],[8,23,129],[14,128,130],[14,127,131],[8,21,38],[8,133,129],[8,60,123],[8,25,135],[14,134,136],[8,65,135],[8,78,135],[8,36,135],[14,139,140],[14,138,141],[14,137,142],[14,132,143],[8,29,38],[8,145,135],[8,75,123],[8,23,147],[14,146,148],[8,33,147],[8,6,7],[8,12,151],[8,11,152],[8,67,152],[14,153,154],[14,150,155],[14,149,156],[8,42,151],[8,18,158],[8,133,158],[14,159,160],[8,39,158],[8,145,158],[8,60,151],[8,18,164],[14,163,165],[14,162,166],[14,161,167],[14,157,168],[14,144,169],[8,65,164],[8,36,164],[14,171,172],[8,75,151],[8,11,174],[8,78,174],[2,6,8],[8,12,177],[8,41,178],[14,176,179],[14,175,180],[14,173,181],[8,67,178],[8,42,177],[8,59,184],[14,183,185],[8,54,184],[8,145,184],[8,60,177],[8,11,189],[14,188,190],[14,187,191],[14,186,192],[14,182,193],[8,23,189],[8,78,189],[14,195,196],[8,39,189],[8,75,177],[8,59,199],[8,33,199],[14,200,201],[14,198,202],[14,197,203],[8,6,8],[8,12,205],[8,18,206],[8,36,206],[14,207,208],[8,42,205],[8,25,210],[8,60,205],[8,41,212],[8,59,212],[14,213,214],[14,211,215],[14,209,216],[14,204,217],[14,194,218],[14,170,219],[14,122,220],[8,59,15],[14,16,222],[8,65,15],[14,24,224],[14,223,225],[8,78,15],[14,227,34],[8,133,15],[8,54,15],[8,11,43],[14,230,231],[14,229,232],[14,228,233],[14,226,234],[8,65,43],[14,49,236],[8,78,43],[8,36,43],[8,145,43],[14,239,240],[14,238,241],[14,237,242],[8,25,61],[14,62,244],[8,30,61],[8,33,61],[8,54,61],[14,247,248],[14,246,249],[14,245,250],[14,243,251],[14,235,252],[8,59,76],[14,254,79],[8,33,76],[8,133,76],[8,145,76],[14,257,258],[14,256,259],[14,255,260],[8,59,88],[8,78,88],[14,262,263],[8,54,88],[8,65,93],[14,94,266],[14,265,267],[14,264,268],[14,261,269],[8,78,93],[8,36,93],[14,271,272],[8,145,93],[8,23,104],[8,33,104],[14,275,276],[14,274,277],[14,273,278],[8,11,110],[14,280,112],[8,33,110],[8,133,110],[8,145,110],[14,283,284],[14,282,285],[14,281,286],[14,279,287],[14,270,288],[14,253,289],[8,59,124],[8,78,124],[14,291,292],[8,54,124],[8,25,129],[14,294,295],[14,293,296],[8,39,129],[14,298,136],[8,30,135],[8,67,135],[8,133,135],[14,301,302],[14,300,303],[14,299,304],[14,297,305],[8,41,147],[8,25,147],[14,307,308],[8,36,147],[8,18,152],[8,33,152],[14,311,312],[14,310,313],[14,309,314],[8,59,158],[14,316,160],[8,54,158],[8,41,164],[8,59,164],[14,319,320],[14,318,321],[14,317,322],[14,315,323],[14,306,324],[8,30,164],[8,133,164],[14,326,327],[8,18,174],[8,67,174],[8,11,178],[14,330,331],[14,329,332],[14,328,333],[8,33,178],[8,23,184],[14,335,336],[8,41,189],[8,18,189],[14,338,339],[14,187,340],[14,337,341],[14,334,342],[8,25,189],[8,67,189],[14,344,345],[8,54,189],[8,23,199],[8,36,199],[14,348,349],[14,347,350],[14,346,351],[8,59,206],[8,133,206],[14,353,354],[8,65,210],[8,11,212],[14,357,214],[14,356,358],[14,355,359],[14,352,360],[14,343,361],[14,325,362],[14,290,363],[14,19,222],[14,26,224],[14,365,366],[8,67,15],[14,368,37],[8,145,15],[8,18,43],[14,370,371],[14,229,372],[14,369,373],[14,367,374],[14,50,236],[8,67,43],[8,133,43],[8,41,61],[14,378,379],[14,377,380],[14,376,381],[14,63,244],[8,78,61],[8,36,61],[8,145,61],[14,385,386],[14,384,387],[14,383,388],[14,382,389],[14,375,390],[8,23,76],[14,392,81],[8,39,76],[8,41,88],[14,394,395],[14,256,396],[14,393,397],[8,23,88],[8,67,88],[14,399,400],[8,145,88],[14,95,266],[14,402,403],[14,401,404],[14,398,405],[8,67,93],[8,133,93],[14,407,408],[8,41,104],[8,25,104],[8,36,104],[14,411,412],[14,410,413],[14,409,414],[8,18,110],[14,416,114],[8,39,110],[8,41,124],[14,418,419],[14,282,420],[14,417,421],[14,415,422],[14,406,423],[14,391,424],[8,23,124],[8,67,124],[14,426,427],[8,145,124],[8,65,129],[14,429,430],[14,428,431],[8,54,129],[14,433,138],[8,33,135],[8,39,135],[14,435,436],[14,300,437],[14,434,438],[14,432,439],[8,11,147],[8,65,147],[14,441,442],[8,133,147],[8,59,152],[8,36,152],[14,445,446],[14,444,447],[14,443,448],[8,23,158],[14,450,162],[8,11,164],[8,23,164],[14,452,453],[14,318,454],[14,451,455],[14,449,456],[14,440,457],[8,78,164],[8,39,164],[14,459,460],[8,59,174],[8,33,174],[8,18,178],[14,463,464],[14,462,465],[14,461,466],[8,36,178],[8,25,184],[14,468,469],[8,59,189],[14,338,471],[14,188,472],[14,470,473],[14,467,474],[8,65,189],[8,33,189],[14,476,477],[8,145,189],[8,25,199],[8,133,199],[14,480,481],[14,479,482],[14,478,483],[8,23,206],[8,39,206],[14,485,486],[8,30,210],[8,18,212],[14,489,214],[14,488,490],[14,487,491],[14,484,492],[14,475,493],[14,458,494],[14,425,495],[8,41,15],[14,497,16],[14,498,365],[14,31,227],[14,40,230],[14,368,501],[14,500,502],[14,499,503],[8,59,43],[14,370,505],[14,238,377],[14,52,507],[14,506,508],[8,39,43],[8,11,61],[14,510,511],[14,246,384],[14,66,513],[14,512,514],[14,509,515],[14,504,516],[8,133,61],[8,41,76],[14,518,519],[8,25,76],[14,82,257],[14,521,522],[14,520,523],[8,11,88],[14,394,525],[8,25,88],[8,33,88],[8,41,93],[14,528,529],[14,527,530],[14,526,531],[14,524,532],[14,100,271],[8,39,93],[8,11,104],[14,535,536],[14,407,537],[14,534,538],[8,65,104],[8,133,104],[14,540,541],[8,59,110],[14,115,283],[14,543,544],[14,542,545],[14,539,546],[14,533,547],[14,517,548],[8,11,124],[14,418,550],[8,25,124],[8,33,124],[14,552,553],[14,551,554],[8,41,129],[8,30,129],[14,556,557],[8,145,129],[14,139,301],[14,559,560],[14,558,561],[14,555,562],[8,54,135],[14,435,564],[8,18,147],[8,30,147],[8,39,147],[14,567,568],[14,566,569],[14,565,570],[8,23,152],[8,133,152],[14,572,573],[8,25,158],[14,163,319],[14,575,576],[14,574,577],[14,571,578],[14,563,579],[8,25,164],[14,452,581],[8,67,164],[8,54,164],[8,23,174],[14,584,585],[14,583,586],[14,582,587],[8,36,174],[8,59,178],[14,589,590],[8,133,178],[8,65,184],[14,593,190],[14,592,594],[14,591,595],[14,588,596],[14,339,471],[8,30,189],[8,36,189],[8,41,199],[14,600,601],[14,599,602],[14,598,603],[8,65,199],[8,39,199],[14,605,606],[8,25,206],[8,54,206],[8,78,210],[14,609,610],[14,608,611],[14,607,612],[14,604,613],[14,597,614],[14,580,615],[14,549,616],[14,224,31],[14,27,618],[14,227,368],[14,231,371],[14,44,621],[14,620,622],[14,619,623],[14,505,53],[14,378,510],[14,239,626],[14,625,627],[8,18,61],[14,629,68],[14,385,518],[14,247,631],[14,630,632],[14,628,633],[14,624,634],[8,11,76],[8,65,76],[14,636,637],[14,258,395],[14,83,639],[14,638,640],[8,65,88],[8,36,88],[8,11,93],[14,643,644],[14,642,645],[14,525,646],[14,641,647],[14,272,408],[14,101,649],[8,18,104],[14,535,651],[14,650,652],[8,30,104],[8,39,104],[14,654,655],[8,23,110],[14,284,419],[14,116,658],[14,657,659],[14,656,660],[14,653,661],[14,648,662],[14,635,663],[8,65,124],[8,36,124],[14,665,666],[14,550,667],[8,11,129],[8,78,129],[14,669,670],[8,41,135],[14,302,436],[14,140,673],[14,672,674],[14,671,675],[14,668,676],[8,59,147],[8,78,147],[8,54,147],[14,679,680],[14,678,681],[14,564,682],[8,25,152],[8,39,152],[14,684,685],[8,65,158],[14,165,320],[14,687,688],[14,686,689],[14,683,690],[14,677,691],[14,453,581],[8,33,164],[8,145,164],[8,25,174],[14,695,696],[14,694,697],[14,693,698],[8,133,174],[8,23,178],[14,700,701],[8,39,178],[8,30,184],[14,704,195],[14,703,705],[14,702,706],[14,699,707],[14,344,476],[8,133,189],[8,11,199],[14,710,711],[14,599,712],[14,709,713],[8,30,199],[8,54,199],[14,715,716],[8,65,206],[8,145,206],[8,67,210],[14,719,720],[14,718,721],[14,717,722],[14,714,723],[14,708,724],[14,692,725],[14,664,726],[14,34,37],[14,229,40],[14,728,729],[14,230,370],[14,731,622],[14,730,732],[14,505,55],[14,379,511],[14,240,735],[14,734,736],[14,629,69],[14,386,519],[14,248,739],[14,738,740],[14,737,741],[14,733,742],[8,30,76],[14,636,744],[14,89,262],[14,745,746],[14,399,527],[8,133,88],[8,18,93],[14,749,750],[14,642,751],[14,748,752],[14,747,753],[14,274,410],[14,103,755],[14,536,651],[14,756,757],[8,78,104],[8,54,104],[14,759,760],[8,25,110],[14,125,291],[14,762,763],[14,761,764],[14,758,765],[14,754,766],[14,743,767],[14,426,552],[8,133,124],[14,665,770],[14,769,771],[8,18,129],[8,67,129],[14,773,774],[8,11,135],[14,146,307],[14,776,777],[14,775,778],[14,772,779],[14,441,566],[8,67,147],[8,145,147],[14,782,783],[14,678,784],[14,781,785],[8,65,152],[8,54,152],[14,787,788],[8,30,158],[14,171,326],[14,790,791],[14,789,792],[14,786,793],[14,780,794],[14,459,583],[8,41,174],[8,65,174],[14,797,798],[14,694,799],[14,796,800],[8,39,174],[8,25,178],[14,802,803],[8,54,178],[8,78,184],[14,806,196],[14,805,807],[14,804,808],[14,801,809],[14,345,477],[8,18,199],[14,710,812],[14,600,813],[14,811,814],[8,78,199],[8,145,199],[14,816,817],[8,30,206],[8,41,210],[8,33,210],[14,820,821],[14,819,822],[14,818,823],[14,815,824],[14,810,825],[14,795,826],[14,768,827],[14,236,52],[14,51,829],[14,53,627],[14,507,831],[14,830,832],[14,55,736],[14,629,77],[14,392,521],[14,254,836],[14,835,837],[14,834,838],[14,833,839],[14,637,744],[14,90,263],[14,841,842],[14,400,528],[8,59,93],[14,749,845],[14,643,846],[14,844,847],[14,843,848],[14,105,275],[14,540,654],[14,411,851],[14,850,852],[8,145,104],[14,759,854],[8,65,110],[14,126,292],[14,856,857],[14,855,858],[14,853,859],[14,849,860],[14,840,861],[14,427,553],[14,666,770],[14,863,864],[8,59,129],[8,33,129],[14,866,867],[8,18,135],[14,148,308],[14,869,870],[14,868,871],[14,865,872],[14,442,567],[8,41,152],[14,782,875],[14,679,876],[14,874,877],[8,30,152],[8,145,152],[14,879,880],[8,78,158],[14,882,172],[14,881,883],[14,878,884],[14,873,885],[14,327,460],[14,584,695],[14,887,888],[8,30,174],[14,797,890],[14,889,891],[8,54,174],[8,65,178],[14,893,894],[8,145,178],[8,67,184],[14,897,198],[14,896,898],[14,895,899],[14,892,900],[14,347,479],[14,711,812],[14,601,903],[14,902,904],[8,67,199],[8,41,206],[14,906,907],[8,78,206],[8,11,210],[8,36,210],[14,910,911],[14,909,912],[14,908,913],[14,905,914],[14,901,915],[14,886,916],[14,862,917],[14,244,66],[14,64,919],[14,68,632],[14,513,921],[14,920,922],[14,69,740],[14,636,77],[14,925,837],[14,924,926],[14,923,927],[14,92,265],[14,841,929],[14,402,529],[14,750,845],[14,644,932],[14,931,933],[14,930,934],[14,106,276],[14,412,541],[14,760,854],[14,655,938],[14,937,939],[14,936,940],[8,30,110],[14,128,294],[14,942,943],[14,941,944],[14,935,945],[14,928,946],[14,429,556],[14,773,866],[14,669,949],[14,948,950],[8,36,129],[8,59,135],[14,150,310],[14,953,954],[14,952,955],[14,951,956],[14,444,568],[14,783,875],[14,680,959],[14,958,960],[8,78,152],[8,41,158],[14,962,963],[8,67,158],[14,175,329],[14,965,966],[14,964,967],[14,961,968],[14,957,969],[14,462,585],[14,798,890],[14,696,972],[14,971,973],[8,145,174],[8,30,178],[14,975,976],[8,41,184],[8,33,184],[14,979,200],[14,978,980],[14,977,981],[14,974,982],[14,480,605],[14,348,984],[14,715,816],[14,985,986],[8,11,206],[14,906,988],[8,67,206],[8,18,210],[8,133,210],[14,991,992],[14,990,993],[14,989,994],[14,987,995],[14,983,996],[14,970,997],[14,947,998],[14,79,81],[14,256,82],[14,1000,1001],[14,257,394],[14,1003,640],[14,1002,1004],[14,1005,88],[14,111,280],[14,543,657],[14,416,1008],[14,1007,1009],[14,762,856],[14,130,295],[14,942,1012],[14,1011,1013],[14,1010,1014],[14,934,1015],[14,1006,1016],[14,557,670],[14,430,1018],[14,1019,774],[14,867,952],[8,23,135],[14,153,311],[14,1022,1023],[14,1021,1024],[14,1020,1025],[14,572,684],[14,445,1027],[14,787,879],[14,1028,1029],[8,11,158],[14,962,1031],[8,33,158],[14,1033,176],[14,1032,1034],[14,1030,1035],[14,1026,1036],[14,330,463],[14,802,893],[14,700,1039],[14,589,1040],[14,1038,1041],[8,78,178],[14,975,1043],[8,11,184],[8,36,184],[14,1046,201],[14,1045,1047],[14,1044,1048],[14,1042,1049],[14,349,481],[14,716,817],[14,606,1052],[14,1051,1053],[14,907,988],[8,33,206],[8,59,210],[8,39,210],[14,1057,1058],[14,1056,1059],[14,1055,1060],[14,1054,1061],[14,1050,1062],[14,1037,1063],[14,1017,1064],[14,96,266],[14,539,650],[14,1066,1067],[14,756,104],[14,1068,1069],[14,134,298],[14,942,1071],[14,1011,1072],[14,1010,1073],[14,1070,1074],[14,433,559],[14,672,776],[14,1076,1077],[14,869,953],[14,154,312],[14,1022,1080],[14,1079,1081],[14,1078,1082],[14,446,573],[14,788,880],[14,685,1085],[14,1084,1086],[14,963,1031],[8,36,158],[14,179,331],[14,1089,1090],[14,1088,1091],[14,1087,1092],[14,1083,1093],[14,464,590],[14,803,894],[14,701,1096],[14,1095,1097],[14,976,1043],[8,18,184],[8,133,184],[14,1101,207],[14,1100,1102],[14,1099,1103],[14,1098,1104],[14,485,608],[14,718,819],[14,1106,1107],[14,353,1108],[14,909,990],[8,23,210],[8,54,210],[14,1111,1112],[14,1056,1113],[14,1110,1114],[14,1109,1115],[14,1105,1116],[14,1094,1117],[14,1075,1118],[14,112,114],[14,282,115],[14,1120,1121],[14,283,418],[14,1123,659],[14,1122,1124],[14,1125,124],[14,1126,129],[14,159,316],[14,1022,1128],[14,1079,1129],[14,1078,1130],[14,450,575],[14,790,882],[14,687,1133],[14,1132,1134],[14,965,1033],[14,1089,183],[14,1136,1137],[14,1135,1138],[14,1131,1139],[14,335,468],[14,703,805],[14,592,1142],[14,1141,1143],[14,896,978],[14,1045,1100],[14,1145,1146],[8,39,184],[14,1148,208],[14,1147,1149],[14,1144,1150],[14,354,486],[14,719,820],[14,609,1153],[14,1152,1154],[14,910,991],[8,145,210],[14,1111,1157],[14,1057,1158],[14,1156,1159],[14,1155,1160],[14,1151,1161],[14,1140,1162],[14,1127,1163],[14,136,138],[14,300,139],[14,1165,1166],[14,301,435],[14,1168,674],[14,1167,1169],[14,564,146],[14,1171,147],[14,1170,1172],[14,1173,152],[14,1031,1128],[14,963,1175],[14,185,336],[14,1089,1177],[14,1136,1178],[14,1135,1179],[14,1176,1180],[14,593,704],[14,469,1182],[14,806,897],[14,1183,1184],[14,979,1046],[14,1101,1148],[14,1186,1187],[14,1185,1188],[14,211,356],[14,610,720],[14,488,1191],[14,1190,1192],[14,821,911],[14,992,1058],[14,1194,1195],[14,1112,1157],[14,1196,1197],[14,1193,1198],[14,1189,1199],[14,1181,1200],[14,1174,1201],[14,497,160],[14,162,318],[14,1203,1204],[14,576,164],[14,1205,1206],[14,1207,174],[14,1147,1177],[14,357,489],[14,213,1210],[14,1189,1211],[14,1209,1212],[14,178,1213],[14,1208,1214],[14,497,187],[14,1216,473],[14,1217,189],[14,1218,199],[14,206,210],[14,1220,1211],[14,1219,1221]],[221,364,496,617,727,828,918,999,1065,1119,1164,1202,1215,1222]]],
+18:[17,[[[4,0,1],[1,2,3],[8,9,10],[1,4,5],[1,7,8],[2,6,13],[8,12,14],[8,11,15],[2,0,1],[8,17,10],[8,18,15],[14,16,19],[1,0,1],[4,2,3],[8,21,22],[8,23,15],[8,9,22],[8,25,15],[8,0,1],[8,27,22],[8,28,15],[14,26,29],[14,24,30],[14,20,31],[2,2,3],[8,17,33],[8,34,15],[8,27,33],[8,36,15],[8,2,3],[8,9,38],[8,39,15],[14,37,40],[14,35,41],[8,21,10],[4,4,5],[8,44,14],[8,43,45],[8,23,45],[8,25,45],[14,47,48],[14,46,49],[14,42,50],[14,32,51],[8,28,45],[8,34,45],[14,53,54],[8,17,38],[8,56,45],[8,27,10],[2,4,5],[8,59,14],[8,58,60],[8,23,60],[14,61,62],[14,57,63],[14,55,64],[8,17,22],[8,66,60],[8,9,33],[8,68,60],[8,39,60],[14,69,70],[14,67,71],[8,4,5],[8,73,14],[8,18,74],[8,21,33],[8,76,74],[8,68,74],[14,77,78],[14,75,79],[14,72,80],[14,65,81],[14,52,82],[8,36,74],[8,56,74],[14,84,85],[8,6,13],[8,12,87],[8,18,88],[8,28,88],[8,39,88],[14,90,91],[14,89,92],[14,86,93],[8,44,87],[8,23,95],[8,25,95],[8,28,95],[14,97,98],[14,96,99],[8,34,95],[8,56,95],[8,59,87],[8,58,103],[14,102,104],[14,101,105],[14,100,106],[14,94,107],[8,68,103],[8,73,87],[8,43,110],[8,76,110],[14,111,112],[14,109,113],[8,68,110],[8,36,110],[8,56,110],[14,116,117],[14,115,118],[14,114,119],[4,7,8],[2,6,121],[8,12,122],[8,18,123],[8,28,123],[8,39,123],[14,125,126],[14,124,127],[8,44,122],[8,23,129],[8,21,38],[8,131,129],[8,59,122],[8,25,133],[14,132,134],[14,130,135],[14,128,136],[14,120,137],[14,108,138],[14,83,139],[8,66,133],[8,76,133],[14,141,142],[8,36,133],[8,27,38],[8,145,133],[8,73,122],[8,23,147],[14,146,148],[14,144,149],[14,143,150],[8,34,147],[8,6,121],[8,12,153],[8,11,154],[8,68,154],[14,155,156],[14,152,157],[8,44,153],[8,18,159],[8,131,159],[8,39,159],[14,161,162],[14,160,163],[14,158,164],[14,151,165],[8,145,159],[8,59,153],[8,18,168],[8,66,168],[14,169,170],[14,167,171],[8,36,168],[8,73,153],[8,11,174],[8,76,174],[14,175,176],[14,173,177],[14,172,178],[2,7,8],[2,6,180],[8,12,181],[8,43,182],[8,68,182],[8,44,181],[8,58,185],[14,184,186],[14,183,187],[8,56,185],[8,145,185],[8,59,181],[8,11,191],[14,190,192],[14,189,193],[14,188,194],[14,179,195],[14,166,196],[8,23,191],[8,76,191],[14,198,199],[8,39,191],[8,73,181],[8,58,202],[8,34,202],[14,203,204],[14,201,205],[14,200,206],[8,6,180],[8,12,208],[8,18,209],[8,36,209],[8,44,208],[8,25,212],[14,211,213],[14,210,214],[8,59,208],[8,43,216],[8,131,216],[8,39,216],[14,218,219],[14,217,220],[14,215,221],[14,207,222],[8,145,216],[8,73,208],[8,18,225],[8,66,225],[14,226,227],[14,224,228],[8,36,225],[8,7,8],[8,12,231],[8,11,232],[8,76,232],[14,233,234],[14,230,235],[14,229,236],[8,44,231],[8,43,238],[8,68,238],[8,59,231],[8,58,241],[14,240,242],[14,239,243],[8,56,241],[8,73,231],[8,34,246],[8,131,246],[14,247,248],[14,245,249],[14,244,250],[14,237,251],[14,223,252],[14,197,253],[14,140,254],[8,58,15],[14,16,256],[8,66,15],[8,76,15],[14,258,259],[14,24,260],[14,257,261],[8,131,15],[8,56,15],[14,263,264],[14,35,265],[8,11,45],[8,66,45],[14,47,268],[14,267,269],[14,266,270],[14,262,271],[8,76,45],[8,36,45],[14,273,274],[8,145,45],[8,25,60],[14,61,277],[14,276,278],[14,275,279],[8,28,60],[8,34,60],[8,56,60],[14,282,283],[14,281,284],[8,58,74],[8,34,74],[14,77,287],[14,286,288],[14,285,289],[14,280,290],[14,272,291],[8,131,74],[8,145,74],[14,293,294],[8,58,88],[8,76,88],[8,56,88],[14,297,298],[14,296,299],[14,295,300],[8,66,95],[8,76,95],[14,302,303],[14,96,304],[8,36,95],[8,145,95],[8,23,103],[14,307,308],[14,306,309],[14,305,310],[14,301,311],[8,34,103],[8,11,110],[14,314,112],[14,313,315],[8,34,110],[8,131,110],[8,145,110],[14,318,319],[14,317,320],[14,316,321],[8,58,123],[8,76,123],[8,56,123],[14,324,325],[14,323,326],[8,25,129],[8,39,129],[14,329,134],[14,328,330],[14,327,331],[14,322,332],[14,312,333],[14,292,334],[8,28,133],[8,68,133],[14,336,337],[8,131,133],[8,43,147],[8,25,147],[14,340,341],[14,339,342],[14,338,343],[8,36,147],[8,18,154],[8,34,154],[14,346,347],[14,345,348],[8,58,159],[8,56,159],[14,161,351],[14,350,352],[14,349,353],[14,344,354],[8,43,168],[8,58,168],[8,28,168],[14,357,358],[14,356,359],[8,131,168],[8,18,174],[8,68,174],[14,362,363],[14,361,364],[14,360,365],[8,11,182],[8,34,182],[8,23,185],[14,368,369],[14,367,370],[8,43,191],[8,18,191],[14,372,373],[14,189,374],[14,371,375],[14,366,376],[14,355,377],[8,25,191],[8,68,191],[14,379,380],[8,56,191],[8,23,202],[8,36,202],[14,383,384],[14,382,385],[14,381,386],[8,58,209],[8,131,209],[8,66,212],[14,389,390],[14,388,391],[8,11,216],[8,56,216],[14,218,394],[14,393,395],[14,392,396],[14,387,397],[8,43,225],[8,58,225],[8,28,225],[14,400,401],[14,399,402],[8,131,225],[8,18,232],[8,68,232],[14,405,406],[14,404,407],[14,403,408],[8,11,238],[8,34,238],[8,23,241],[14,411,412],[14,410,413],[8,145,241],[8,36,246],[14,416,248],[14,415,417],[14,414,418],[14,409,419],[14,398,420],[14,378,421],[14,335,422],[8,43,15],[14,424,19],[14,26,258],[14,256,426],[14,425,427],[8,68,15],[14,37,263],[14,429,430],[8,145,15],[8,18,45],[14,433,48],[14,432,434],[14,431,435],[14,428,436],[8,68,45],[14,268,438],[8,131,45],[8,43,60],[14,441,62],[14,440,442],[14,439,443],[8,76,60],[8,36,60],[14,445,446],[14,277,447],[8,145,60],[8,23,74],[14,450,78],[14,449,451],[14,448,452],[14,444,453],[14,437,454],[8,39,74],[14,287,456],[8,43,88],[8,23,88],[8,68,88],[14,459,460],[14,458,461],[14,457,462],[8,145,88],[14,97,302],[14,464,465],[8,68,95],[8,131,95],[8,43,103],[14,468,469],[14,467,470],[14,466,471],[14,463,472],[8,25,103],[8,36,103],[8,18,110],[14,475,476],[14,474,477],[8,39,110],[14,317,479],[14,115,480],[14,478,481],[8,43,123],[8,23,123],[8,68,123],[14,484,485],[14,483,486],[8,145,123],[8,66,129],[8,56,129],[14,489,490],[14,488,491],[14,487,492],[14,482,493],[14,473,494],[14,455,495],[14,141,336],[8,34,133],[8,39,133],[8,11,147],[14,499,500],[14,498,501],[14,497,502],[8,66,147],[8,131,147],[8,58,154],[14,505,506],[14,504,507],[8,36,154],[8,23,159],[14,510,162],[14,509,511],[14,508,512],[14,503,513],[8,11,168],[8,23,168],[14,515,516],[14,351,517],[8,76,168],[8,39,168],[8,58,174],[14,520,521],[14,519,522],[14,518,523],[8,34,174],[8,18,182],[8,36,182],[14,526,527],[14,525,528],[8,25,185],[14,190,372],[14,530,531],[14,529,532],[14,524,533],[14,514,534],[8,58,191],[8,66,191],[14,536,537],[8,34,191],[8,145,191],[8,25,202],[14,540,541],[14,539,542],[14,538,543],[8,131,202],[8,23,209],[8,39,209],[14,546,547],[14,545,548],[8,28,212],[8,18,216],[14,551,219],[14,550,552],[14,549,553],[14,544,554],[8,11,225],[8,23,225],[14,556,557],[14,394,558],[8,76,225],[8,39,225],[8,58,232],[14,561,562],[14,560,563],[14,559,564],[8,34,232],[8,18,238],[8,36,238],[14,567,568],[14,566,569],[8,25,241],[8,43,246],[14,572,248],[14,571,573],[14,570,574],[14,565,575],[14,555,576],[14,535,577],[14,496,578],[14,29,259],[14,256,580],[14,20,581],[14,40,264],[14,429,583],[8,58,45],[14,585,53],[14,432,586],[14,584,587],[14,582,588],[14,273,438],[8,39,45],[8,11,60],[14,592,67],[14,591,593],[14,590,594],[8,131,60],[14,445,596],[14,281,597],[8,43,74],[8,25,74],[14,600,84],[14,599,601],[14,598,602],[14,595,603],[14,589,604],[14,293,456],[8,11,88],[8,25,88],[8,34,88],[14,608,609],[14,607,610],[14,606,611],[8,43,95],[14,98,303],[14,613,614],[8,39,95],[8,11,103],[14,616,617],[14,467,618],[14,615,619],[14,612,620],[8,66,103],[8,131,103],[8,58,110],[14,623,624],[14,622,625],[14,318,479],[14,116,627],[14,626,628],[8,11,123],[8,25,123],[8,34,123],[14,631,632],[14,630,633],[8,43,129],[8,28,129],[8,145,129],[14,636,637],[14,635,638],[14,634,639],[14,629,640],[14,621,641],[14,605,642],[14,142,337],[8,56,133],[8,18,147],[14,645,646],[14,498,647],[14,644,648],[8,28,147],[8,39,147],[8,23,154],[14,651,652],[14,650,653],[8,131,154],[8,25,159],[14,656,167],[14,655,657],[14,654,658],[14,649,659],[14,356,515],[8,25,168],[8,68,168],[8,56,168],[14,663,664],[14,662,665],[14,661,666],[8,23,174],[8,36,174],[8,58,182],[14,669,670],[14,668,671],[8,131,182],[8,66,185],[14,674,192],[14,673,675],[14,672,676],[14,667,677],[14,660,678],[14,373,536],[8,28,191],[8,36,191],[8,43,202],[14,682,683],[14,681,684],[14,680,685],[8,66,202],[8,39,202],[8,25,209],[14,688,689],[14,687,690],[8,56,209],[8,76,212],[8,58,216],[14,693,694],[14,692,695],[14,691,696],[14,686,697],[14,399,556],[14,224,699],[8,25,225],[8,68,225],[8,56,225],[14,702,703],[14,701,704],[14,700,705],[8,23,232],[8,36,232],[8,58,238],[14,708,709],[14,707,710],[8,131,238],[8,66,241],[8,11,246],[14,713,714],[14,712,715],[14,711,716],[14,706,717],[14,698,718],[14,679,719],[14,643,720],[14,31,260],[14,46,267],[14,429,723],[14,585,54],[14,433,725],[14,724,726],[14,722,727],[14,274,440],[8,18,60],[14,730,69],[14,591,731],[14,729,732],[14,446,596],[14,282,734],[8,11,74],[8,66,74],[14,737,85],[14,736,738],[14,735,739],[14,733,740],[14,728,741],[14,294,458],[8,66,88],[8,36,88],[14,744,745],[14,607,746],[14,743,747],[8,11,95],[14,101,306],[14,749,750],[8,18,103],[14,616,752],[14,468,753],[14,751,754],[14,748,755],[8,28,103],[8,39,103],[8,23,110],[14,758,759],[14,757,760],[14,319,483],[14,117,762],[14,761,763],[8,66,123],[8,36,123],[14,765,766],[14,630,767],[8,11,129],[8,76,129],[8,43,133],[14,770,771],[14,769,772],[14,768,773],[14,764,774],[14,756,775],[14,742,776],[14,144,339],[8,58,147],[14,645,779],[14,499,780],[14,778,781],[8,76,147],[8,56,147],[8,25,154],[14,784,785],[14,783,786],[8,39,154],[8,66,159],[14,789,169],[14,788,790],[14,787,791],[14,782,792],[14,357,516],[8,34,168],[8,145,168],[14,795,796],[14,662,797],[14,794,798],[8,25,174],[8,131,174],[8,23,182],[14,801,802],[14,800,803],[8,39,182],[8,28,185],[14,806,198],[14,805,807],[14,804,808],[14,799,809],[14,793,810],[14,379,537],[8,131,191],[8,11,202],[14,813,814],[14,681,815],[14,812,816],[8,28,202],[8,56,202],[8,66,209],[14,819,820],[14,818,821],[8,145,209],[8,68,212],[8,23,216],[14,824,825],[14,823,826],[14,822,827],[14,817,828],[14,400,557],[14,226,830],[8,34,225],[8,145,225],[14,832,833],[14,701,834],[14,831,835],[8,25,232],[8,131,232],[8,23,238],[14,838,839],[14,837,840],[8,39,238],[8,28,241],[8,18,246],[14,843,844],[14,842,845],[14,841,846],[14,836,847],[14,829,848],[14,811,849],[14,777,850],[14,42,265],[14,432,723],[14,585,57],[14,433,854],[14,853,855],[14,852,856],[14,276,441],[14,730,70],[14,592,859],[14,858,860],[14,449,599],[14,283,862],[8,28,74],[14,864,89],[14,736,865],[14,863,866],[14,861,867],[14,857,868],[14,296,459],[8,131,88],[14,744,871],[14,608,872],[14,870,873],[8,18,95],[14,102,307],[14,875,876],[14,617,752],[14,469,878],[14,877,879],[14,874,880],[8,76,103],[8,56,103],[8,25,110],[14,883,884],[14,882,885],[14,323,484],[14,124,887],[14,886,888],[8,131,123],[14,765,890],[14,631,891],[8,18,129],[8,68,129],[8,11,133],[14,894,895],[14,893,896],[14,892,897],[14,889,898],[14,881,899],[14,869,900],[14,146,340],[14,646,779],[14,500,903],[14,902,904],[8,68,147],[8,145,147],[8,66,154],[14,907,908],[14,906,909],[8,56,154],[8,28,159],[14,912,170],[14,911,913],[14,910,914],[14,905,915],[14,358,519],[8,43,174],[14,795,918],[14,663,919],[14,917,920],[8,66,174],[8,39,174],[8,25,182],[14,923,924],[14,922,925],[8,56,182],[8,76,185],[14,928,199],[14,927,929],[14,926,930],[14,921,931],[14,916,932],[14,539,682],[14,380,934],[8,18,202],[14,813,936],[14,935,937],[8,76,202],[8,145,202],[8,28,209],[14,940,941],[14,939,942],[8,43,212],[8,34,212],[8,25,216],[14,945,946],[14,944,947],[14,943,948],[14,938,949],[14,560,702],[14,401,951],[14,227,952],[8,43,232],[14,832,954],[14,953,955],[8,66,232],[8,39,232],[8,25,238],[14,958,959],[14,957,960],[8,56,238],[8,76,241],[8,58,246],[14,963,964],[14,962,965],[14,961,966],[14,956,967],[14,950,968],[14,933,969],[14,901,970],[14,53,273],[14,268,972],[14,49,973],[14,54,274],[14,438,975],[14,591,57],[14,440,977],[14,976,978],[14,974,979],[14,730,75],[14,592,981],[14,858,982],[14,450,600],[14,286,984],[14,864,90],[14,737,986],[14,985,987],[14,983,988],[14,980,989],[14,460,609],[14,297,991],[14,745,871],[14,992,993],[8,58,95],[14,104,308],[14,995,996],[14,622,757],[14,474,998],[14,997,999],[14,994,1000],[8,145,103],[8,66,110],[14,1002,1003],[14,882,1004],[14,485,632],[14,324,1006],[14,125,1007],[14,1005,1008],[14,766,890],[8,58,129],[8,34,129],[8,18,133],[14,1012,1013],[14,1011,1014],[14,1010,1015],[14,1009,1016],[14,1001,1017],[14,990,1018],[14,148,341],[14,650,783],[14,504,1021],[14,1020,1022],[8,43,154],[8,28,154],[14,1024,1025],[14,906,1026],[8,145,154],[8,76,159],[14,1029,173],[14,1028,1030],[14,1027,1031],[14,1023,1032],[14,520,664],[14,361,1034],[14,796,918],[14,1035,1036],[8,28,174],[8,56,174],[8,66,182],[14,1039,1040],[14,1038,1041],[8,145,182],[8,68,185],[14,1044,201],[14,1043,1045],[14,1042,1046],[14,1037,1047],[14,1033,1048],[14,540,683],[14,382,1050],[14,814,936],[14,1051,1052],[8,68,202],[8,43,209],[8,76,209],[14,1055,1056],[14,1054,1057],[8,11,212],[8,36,212],[8,66,216],[14,1060,1061],[14,1059,1062],[14,1058,1063],[14,1053,1064],[14,561,703],[14,404,1066],[14,230,1067],[14,833,954],[14,1068,1069],[8,28,232],[8,56,232],[8,66,238],[14,1072,1073],[14,1071,1074],[8,145,238],[8,68,241],[8,23,246],[14,1077,1078],[14,1076,1079],[14,1075,1080],[14,1070,1081],[14,1065,1082],[14,1049,1083],[14,1019,1084],[14,67,281],[14,277,1086],[14,63,1087],[14,69,282],[14,445,1089],[14,596,70],[14,446,1091],[14,1090,1092],[14,1088,1093],[14,736,75],[14,863,1095],[14,864,91],[14,737,1097],[14,985,1098],[14,1096,1099],[14,1094,1100],[14,298,464],[14,749,875],[14,613,1103],[14,1102,1104],[14,995,109],[14,313,475],[14,758,883],[14,623,1108],[14,1107,1109],[14,1106,1110],[14,1105,1111],[8,28,110],[14,1002,1113],[14,325,488],[14,126,1115],[14,1114,1116],[14,769,893],[14,635,1118],[8,36,129],[8,58,133],[14,1120,1121],[14,1011,1122],[14,1119,1123],[14,1117,1124],[14,1112,1125],[14,1101,1126],[14,345,505],[14,784,907],[14,651,1129],[14,1128,1130],[14,152,1131],[8,76,154],[14,1024,1133],[8,43,159],[8,68,159],[14,1136,175],[14,1135,1137],[14,1134,1138],[14,1132,1139],[14,362,521],[14,800,922],[14,668,1142],[14,1141,1143],[8,145,174],[8,28,182],[14,1145,1146],[14,1038,1147],[8,43,185],[8,34,185],[14,1150,203],[14,1149,1151],[14,1148,1152],[14,1144,1153],[14,1140,1154],[14,383,541],[14,818,939],[14,687,1157],[14,1156,1158],[8,11,209],[8,68,209],[14,1160,1161],[14,1054,1162],[8,18,212],[8,131,212],[8,28,216],[14,1165,1166],[14,1164,1167],[14,1163,1168],[14,1159,1169],[14,405,562],[14,233,1171],[14,837,957],[14,707,1173],[14,1172,1174],[8,145,232],[8,28,238],[14,1176,1177],[14,1071,1178],[8,43,241],[8,34,241],[8,25,246],[14,1181,1182],[14,1180,1183],[14,1179,1184],[14,1175,1185],[14,1170,1186],[14,1155,1187],[14,1127,1188],[14,84,293],[14,287,1190],[14,79,1191],[14,85,294],[14,456,1193],[14,1194,88],[14,1192,1195],[14,111,314],[14,995,1197],[14,624,759],[14,476,1199],[14,1198,1200],[14,1105,1201],[14,1003,1113],[14,884,1203],[14,328,489],[14,130,1205],[14,1204,1206],[14,770,894],[14,636,1208],[8,23,133],[14,1120,1210],[14,1012,1211],[14,1209,1212],[14,1207,1213],[14,1202,1214],[14,1196,1215],[14,155,346],[14,652,785],[14,506,1218],[14,1217,1219],[14,1025,1133],[14,908,1221],[8,11,159],[8,34,159],[14,1224,176],[14,1223,1225],[14,1222,1226],[14,1220,1227],[14,363,525],[14,801,923],[14,669,1230],[14,1229,1231],[8,76,182],[14,1145,1233],[14,1039,1234],[8,11,185],[8,36,185],[14,1237,204],[14,1236,1238],[14,1235,1239],[14,1232,1240],[14,1228,1241],[14,384,545],[14,819,940],[14,688,1244],[14,1243,1245],[8,34,209],[14,1160,1247],[14,1055,1248],[8,58,212],[8,39,212],[8,76,216],[14,1251,1252],[14,1250,1253],[14,1249,1254],[14,1246,1255],[14,406,566],[14,234,1257],[14,838,958],[14,708,1259],[14,1258,1260],[8,76,238],[14,1176,1262],[14,1072,1263],[8,11,241],[8,36,241],[8,66,246],[14,1266,1267],[14,1265,1268],[14,1264,1269],[14,1261,1270],[14,1256,1271],[14,1242,1272],[14,1216,1273],[14,100,304],[14,467,750],[14,616,102],[14,468,1277],[14,1276,1278],[14,1275,1279],[14,307,103],[14,1280,1281],[14,1197,1200],[14,329,490],[14,132,1284],[14,1204,1285],[14,771,895],[14,637,1287],[14,1121,1210],[14,1013,1289],[14,1288,1290],[14,1286,1291],[14,1283,1292],[14,1282,1293],[14,347,509],[14,156,1295],[14,788,911],[14,655,1297],[14,1296,1298],[14,1135,1223],[14,1028,1300],[8,36,159],[14,1302,183],[14,1301,1303],[14,1299,1304],[14,367,526],[14,802,924],[14,670,1307],[14,1306,1308],[14,1146,1233],[14,1040,1310],[8,18,185],[8,131,185],[14,1313,210],[14,1312,1314],[14,1311,1315],[14,1309,1316],[14,1305,1317],[14,388,546],[14,689,820],[14,1161,1247],[14,1056,1321],[14,941,1322],[14,1320,1323],[14,1319,1324],[8,23,212],[8,56,212],[8,68,216],[14,1327,1328],[14,1326,1329],[14,1325,1330],[14,410,567],[14,239,1332],[14,709,839],[14,1177,1262],[14,1073,1335],[14,959,1336],[14,1334,1337],[14,1333,1338],[8,18,241],[8,131,241],[8,28,246],[14,1341,1342],[14,1340,1343],[14,1339,1344],[14,1331,1345],[14,1318,1346],[14,1294,1347],[14,112,115],[14,317,628],[14,1349,1350],[14,763,123],[14,1351,1352],[14,129,1291],[14,1353,1354],[14,160,350],[14,656,789],[14,510,1357],[14,1356,1358],[14,1029,1136],[14,912,1360],[14,1224,1302],[14,1361,1362],[14,1359,1363],[14,184,368],[14,805,927],[14,673,1366],[14,527,1367],[14,1365,1368],[14,1149,1236],[14,1043,1370],[8,39,185],[14,1372,211],[14,1312,1373],[14,1371,1374],[14,1369,1375],[14,1364,1376],[14,547,692],[14,389,1378],[14,823,944],[14,1379,1380],[14,1164,1250],[14,1059,1382],[8,145,212],[8,34,216],[14,1384,1385],[14,1326,1386],[14,1383,1387],[14,1381,1388],[14,568,712],[14,411,1390],[14,240,1391],[14,842,962],[14,1392,1393],[14,1180,1265],[14,1076,1395],[8,39,241],[8,76,246],[14,1397,1398],[14,1340,1399],[14,1396,1400],[14,1394,1401],[14,1389,1402],[14,1377,1403],[14,1355,1404],[14,134,141],[14,336,644],[14,1406,1407],[14,498,778],[14,645,146],[14,499,1410],[14,1409,1411],[14,1408,1412],[14,1413,147],[14,154,1300],[14,1414,1415],[14,1302,186],[14,1224,1417],[14,1361,1418],[14,1359,1419],[14,369,530],[14,806,928],[14,674,1422],[14,1421,1423],[14,1150,1237],[14,1044,1425],[14,1372,213],[14,1313,1427],[14,1426,1428],[14,1424,1429],[14,1420,1430],[14,550,693],[14,390,1432],[14,824,945],[14,1433,1434],[14,1165,1251],[14,1060,1436],[8,36,216],[14,1384,1438],[14,1327,1439],[14,1437,1440],[14,1435,1441],[14,571,713],[14,412,1443],[14,242,1444],[14,843,963],[14,1445,1446],[14,1181,1266],[14,1077,1448],[8,68,246],[14,1397,1450],[14,1341,1451],[14,1449,1452],[14,1447,1453],[14,1442,1454],[14,1431,1455],[14,1416,1456],[14,351,167],[14,163,1458],[14,1459,168],[14,1460,174],[14,1461,182],[14,1312,186],[14,1236,1463],[14,1149,1464],[14,1372,217],[14,1313,1466],[14,1426,1467],[14,1424,1468],[14,1465,1469],[14,393,551],[14,694,825],[14,1166,1252],[14,1061,1473],[14,946,1474],[14,1472,1475],[14,1471,1476],[14,1385,1438],[14,1328,1478],[14,1477,1479],[14,415,572],[14,245,1481],[14,714,844],[14,1182,1267],[14,1078,1484],[14,964,1485],[14,1483,1486],[14,1482,1487],[14,1398,1450],[14,1342,1489],[14,1488,1490],[14,1480,1491],[14,1470,1492],[14,1462,1493],[14,424,189],[14,190,191],[14,1495,1496],[14,1497,202],[14,1498,209],[14,217,1471],[14,247,416],[14,1479,1501],[14,1476,1502],[14,1500,1503],[14,212,1504],[14,1499,1505],[14,424,218],[14,394,224],[14,219,1508],[14,1507,1509],[14,1510,225],[14,1511,232],[14,238,241],[14,1490,1501],[14,1487,1514],[14,1482,1515],[14,1513,1516],[14,1512,1517]],[255,423,579,721,851,971,1085,1189,1274,1348,1405,1457,1494,1506,1518]]],
+19:[19,[[[1,1,2],[8,0,7],[1,3,4],[1,5,6],[8,9,10],[8,8,11],[4,1,2],[2,0,13],[8,14,11],[2,1,2],[2,0,16],[8,17,11],[14,15,18],[14,12,19],[8,0,16],[8,21,11],[8,1,2],[8,0,23],[8,24,11],[4,3,4],[8,26,10],[8,14,27],[14,25,28],[14,22,29],[14,20,30],[8,0,13],[8,32,27],[8,21,27],[2,0,7],[2,3,4],[8,36,10],[8,35,37],[14,34,38],[14,33,39],[8,17,37],[8,21,37],[14,41,42],[8,24,37],[8,3,4],[8,45,10],[8,14,46],[14,44,47],[14,43,48],[14,40,49],[14,31,50],[2,0,23],[8,52,46],[8,9,5],[8,32,54],[8,17,54],[14,55,56],[14,53,57],[8,52,54],[8,26,5],[8,8,60],[8,21,60],[14,61,62],[14,59,63],[14,58,64],[8,36,5],[8,14,66],[8,45,5],[8,35,68],[8,8,68],[14,69,70],[14,67,71],[8,32,68],[8,52,68],[14,73,74],[8,14,6],[8,21,6],[14,76,77],[14,75,78],[14,72,79],[14,65,80],[14,51,81],[8,32,11],[14,83,18],[14,12,84],[8,52,11],[8,35,27],[14,87,28],[14,86,88],[14,85,89],[8,17,27],[8,52,27],[8,8,37],[14,92,93],[14,91,94],[8,52,37],[14,41,96],[8,35,46],[8,32,46],[14,98,99],[14,97,100],[14,95,101],[14,90,102],[8,24,46],[8,21,54],[14,55,105],[14,104,106],[8,24,54],[8,14,60],[8,52,60],[14,109,110],[14,108,111],[14,107,112],[8,32,66],[8,14,68],[14,69,115],[14,114,116],[8,17,68],[8,24,68],[14,118,119],[8,32,6],[14,121,77],[14,120,122],[14,117,123],[14,113,124],[14,103,125],[14,83,22],[14,15,127],[8,8,27],[14,129,33],[14,86,130],[14,128,131],[8,24,27],[8,14,37],[14,133,134],[14,91,135],[14,42,96],[8,8,46],[8,17,46],[14,138,139],[14,137,140],[14,136,141],[14,132,142],[8,35,54],[14,56,105],[14,144,145],[8,35,60],[8,32,60],[8,24,60],[14,148,149],[14,147,150],[14,146,151],[8,17,66],[14,70,115],[14,153,154],[8,21,68],[8,35,6],[14,156,157],[8,17,6],[14,159,77],[14,158,160],[14,155,161],[14,152,162],[14,143,163],[8,35,11],[14,12,15],[14,165,166],[14,87,129],[14,25,168],[14,83,169],[14,167,170],[14,34,92],[8,32,37],[14,133,173],[14,44,98],[14,174,175],[14,172,176],[14,171,177],[8,21,46],[8,8,54],[14,179,180],[14,138,181],[14,108,147],[14,59,183],[14,182,184],[8,17,60],[8,35,66],[8,21,66],[14,187,188],[14,186,189],[14,73,118],[8,8,6],[14,156,192],[14,191,193],[14,190,194],[14,185,195],[14,178,196],[14,22,86],[14,18,198],[14,199,169],[14,93,134],[14,38,201],[14,47,99],[14,173,203],[14,202,204],[14,200,205],[8,14,54],[14,179,207],[14,139,208],[14,148,186],[14,109,210],[14,61,211],[14,209,212],[8,8,66],[8,52,66],[14,214,215],[14,119,157],[14,74,217],[14,218,192],[14,216,219],[14,213,220],[14,206,221],[14,28,33],[14,165,223],[14,91,172],[14,224,225],[14,133,202],[14,227,173],[14,226,228],[14,53,104],[14,180,207],[14,144,231],[14,230,232],[14,62,110],[14,233,234],[14,187,214],[14,149,236],[8,24,66],[14,238,76],[14,121,159],[14,239,240],[14,237,241],[14,235,242],[14,229,243],[14,96,175],[14,43,245],[14,246,46],[14,114,153],[14,67,248],[14,215,238],[14,188,250],[14,249,251],[14,233,252],[14,247,253],[14,105,184],[14,57,255],[14,256,60],[14,257,66],[14,165,68],[14,192,76],[14,260,240],[14,218,261],[14,259,262]],[82,126,164,197,222,244,254,258,263]]],
+20:[20,[[[1,1,2],[8,0,7],[1,3,4],[1,5,6],[8,9,10],[8,8,11],[4,1,2],[2,0,13],[8,14,11],[2,1,2],[2,0,16],[8,17,11],[14,15,18],[14,12,19],[8,0,16],[8,21,11],[8,1,2],[8,0,23],[8,24,11],[14,22,25],[4,3,4],[8,27,10],[8,14,28],[8,0,13],[8,30,28],[14,29,31],[14,26,32],[14,20,33],[8,21,28],[2,0,7],[2,3,4],[8,37,10],[8,36,38],[14,35,39],[8,17,38],[8,21,38],[14,41,42],[14,40,43],[8,24,38],[8,3,4],[8,46,10],[8,14,47],[14,45,48],[2,0,23],[8,50,47],[8,9,5],[8,30,52],[14,51,53],[14,49,54],[14,44,55],[14,34,56],[8,17,52],[8,50,52],[8,27,5],[8,8,60],[14,59,61],[14,58,62],[8,21,60],[8,37,5],[8,14,65],[14,64,66],[8,46,5],[8,36,68],[8,8,68],[14,69,70],[14,67,71],[14,63,72],[8,30,68],[8,50,68],[14,74,75],[8,9,6],[8,14,77],[8,24,77],[14,78,79],[14,76,80],[8,27,6],[8,21,82],[8,37,6],[8,17,84],[14,83,85],[8,21,84],[8,50,84],[14,87,88],[14,86,89],[14,81,90],[14,73,91],[14,57,92],[8,36,11],[8,30,11],[14,12,95],[14,94,96],[8,50,11],[14,18,98],[8,36,28],[14,100,29],[14,99,101],[14,97,102],[8,17,28],[8,50,28],[14,104,105],[8,8,38],[14,107,41],[14,106,108],[8,50,38],[8,36,47],[14,110,111],[8,30,47],[8,24,47],[14,113,114],[14,112,115],[14,109,116],[14,103,117],[8,21,52],[8,24,52],[14,119,120],[14,53,121],[8,14,60],[8,50,60],[14,123,124],[8,30,65],[14,126,69],[14,125,127],[14,122,128],[8,14,68],[8,17,68],[14,130,131],[8,24,68],[8,30,77],[14,133,134],[14,132,135],[8,36,82],[8,50,82],[14,137,138],[14,85,88],[14,139,140],[14,136,141],[14,129,142],[14,118,143],[14,15,95],[14,94,145],[14,22,98],[8,8,28],[14,148,31],[14,147,149],[14,146,150],[8,24,28],[14,104,152],[8,14,38],[14,154,42],[14,153,155],[8,8,47],[14,110,157],[8,17,47],[8,36,52],[14,159,160],[14,158,161],[14,156,162],[14,151,163],[8,36,60],[14,119,165],[14,58,166],[8,30,60],[8,24,60],[14,168,169],[8,17,65],[14,171,70],[14,170,172],[14,167,173],[8,21,68],[14,130,175],[8,36,77],[8,17,77],[14,177,178],[14,176,179],[8,8,82],[8,24,82],[14,181,182],[14,183,89],[14,180,184],[14,174,185],[14,164,186],[14,12,145],[14,25,100],[14,148,35],[14,189,190],[14,188,191],[8,30,38],[14,152,193],[14,105,194],[14,45,111],[8,21,47],[14,157,197],[14,196,198],[14,195,199],[14,192,200],[8,8,52],[14,59,120],[14,202,203],[8,17,60],[14,165,205],[8,36,65],[8,21,65],[14,207,208],[14,206,209],[14,204,210],[14,131,175],[14,74,212],[8,8,77],[8,21,77],[14,214,215],[8,14,82],[8,36,84],[14,217,218],[14,216,219],[14,213,220],[14,211,221],[14,201,222],[14,18,147],[14,148,39],[14,189,225],[14,224,226],[14,154,193],[14,107,228],[14,48,113],[14,159,197],[14,230,231],[14,229,232],[14,227,233],[8,14,52],[14,61,123],[14,235,236],[14,168,205],[8,8,65],[8,50,65],[14,239,240],[14,238,241],[14,237,242],[14,177,214],[14,133,244],[14,75,245],[8,50,77],[8,30,82],[8,8,84],[14,248,249],[14,247,250],[14,246,251],[14,243,252],[14,234,253],[14,31,104],[14,29,255],[14,35,105],[14,152,39],[14,257,258],[14,256,259],[14,51,114],[14,160,202],[14,261,262],[14,229,263],[14,260,264],[14,64,124],[14,235,266],[14,169,207],[8,24,65],[14,239,269],[14,268,270],[14,267,271],[14,78,134],[14,178,215],[14,273,274],[8,17,82],[8,14,84],[14,276,277],[14,247,278],[14,275,279],[14,272,280],[14,265,281],[14,42,110],[14,41,283],[14,196,47],[14,284,285],[14,286,263],[14,66,126],[14,235,288],[14,171,208],[14,240,269],[14,290,291],[14,289,292],[14,79,137],[14,181,217],[14,248,276],[14,295,296],[8,30,84],[14,297,298],[14,294,299],[14,293,300],[14,287,301],[14,53,167],[14,203,60],[14,303,304],[14,305,65],[14,138,182],[14,83,307],[14,218,249],[14,277,298],[14,309,310],[14,308,311],[14,306,312],[14,68,77],[14,82,312],[14,314,315],[14,85,87],[14,94,317]],[93,144,187,223,254,282,302,313,316,318]]],
+21:[21,[[[1,1,2],[8,0,7],[1,3,4],[1,5,6],[8,9,10],[8,8,11],[4,1,2],[2,0,13],[8,14,11],[14,12,15],[2,1,2],[2,0,17],[8,18,11],[8,0,17],[8,20,11],[14,19,21],[14,16,22],[8,1,2],[8,0,24],[8,25,11],[4,3,4],[8,27,10],[8,14,28],[14,26,29],[8,0,13],[8,31,28],[8,20,28],[14,32,33],[14,30,34],[14,23,35],[2,0,7],[2,3,4],[8,38,10],[8,37,39],[8,18,39],[14,40,41],[8,20,39],[8,25,39],[14,43,44],[14,42,45],[8,3,4],[8,47,10],[8,14,48],[2,0,24],[8,50,48],[14,49,51],[4,5,6],[8,9,53],[8,31,54],[8,18,54],[8,50,54],[14,56,57],[14,55,58],[14,52,59],[14,46,60],[14,36,61],[8,27,53],[8,8,63],[8,20,63],[14,64,65],[8,38,53],[8,14,67],[8,47,53],[8,37,69],[14,68,70],[14,66,71],[8,8,69],[8,31,69],[14,73,74],[8,50,69],[2,5,6],[8,9,77],[8,14,78],[8,25,78],[14,79,80],[14,76,81],[14,75,82],[14,72,83],[8,27,77],[8,20,85],[8,38,77],[8,18,87],[14,86,88],[8,20,87],[8,25,87],[14,90,91],[14,89,92],[8,47,77],[8,14,94],[8,50,94],[14,95,96],[8,5,6],[8,9,98],[8,31,99],[8,27,98],[8,8,101],[8,18,101],[14,102,103],[14,100,104],[14,97,105],[14,93,106],[14,84,107],[14,62,108],[8,31,11],[14,12,110],[8,50,11],[14,19,112],[14,111,113],[8,37,28],[14,115,29],[8,18,28],[8,50,28],[14,117,118],[14,116,119],[14,114,120],[8,8,39],[14,122,41],[8,50,39],[8,37,48],[14,124,125],[14,123,126],[8,31,48],[8,25,48],[14,128,129],[8,20,54],[8,25,54],[14,131,132],[14,55,133],[14,130,134],[14,127,135],[14,121,136],[8,14,63],[8,50,63],[14,138,139],[8,31,67],[14,141,70],[14,140,142],[8,14,69],[8,18,69],[14,144,145],[8,25,69],[8,31,78],[8,37,85],[14,148,149],[14,147,150],[14,146,151],[14,143,152],[8,50,85],[14,154,88],[8,50,87],[8,37,94],[14,156,157],[14,155,158],[8,31,94],[8,25,94],[14,160,161],[8,18,99],[8,14,101],[14,164,103],[14,163,165],[14,162,166],[14,159,167],[14,153,168],[14,137,169],[14,15,110],[14,21,112],[14,171,172],[8,8,28],[14,174,32],[8,25,28],[14,117,176],[14,175,177],[14,173,178],[8,14,39],[14,180,43],[8,8,48],[14,124,182],[14,181,183],[8,18,48],[8,37,54],[14,185,186],[8,37,63],[14,131,188],[14,56,189],[14,187,190],[14,184,191],[14,179,192],[8,31,63],[8,25,63],[14,194,195],[8,18,67],[14,197,73],[14,196,198],[8,20,69],[14,144,200],[8,37,78],[8,18,78],[8,8,85],[14,203,204],[14,202,205],[14,201,206],[14,199,207],[8,25,85],[14,209,90],[8,8,94],[14,156,211],[14,210,212],[8,18,94],[8,37,99],[14,214,215],[8,20,99],[8,31,101],[14,218,103],[14,217,219],[14,216,220],[14,213,221],[14,208,222],[14,193,223],[8,37,11],[14,225,12],[14,226,171],[14,26,115],[14,174,33],[14,228,229],[14,227,230],[14,118,176],[8,31,39],[14,233,44],[14,232,234],[14,125,182],[8,20,48],[8,8,54],[14,238,57],[14,237,239],[14,236,240],[14,235,241],[14,231,242],[14,132,188],[8,18,63],[8,37,67],[14,245,246],[14,244,247],[8,20,67],[14,249,74],[8,8,78],[14,200,251],[14,145,252],[14,250,253],[14,248,254],[8,20,78],[8,14,85],[14,256,257],[8,37,87],[14,259,91],[14,258,260],[14,157,211],[8,20,94],[8,8,99],[8,50,99],[14,264,265],[14,263,266],[14,262,267],[14,261,268],[14,255,269],[14,243,270],[14,112,26],[14,22,272],[14,115,174],[14,40,122],[14,274,275],[14,273,276],[14,180,233],[14,49,128],[14,278,279],[14,185,237],[8,14,54],[14,64,138],[14,282,283],[14,281,284],[14,280,285],[14,277,286],[14,194,245],[8,8,67],[8,50,67],[14,289,290],[14,288,291],[14,76,147],[14,202,251],[14,293,294],[14,292,295],[8,50,78],[8,31,85],[14,297,298],[8,8,87],[14,300,95],[14,299,301],[14,160,214],[8,14,99],[8,25,99],[14,304,305],[14,263,306],[14,303,307],[14,302,308],[14,296,309],[14,287,310],[14,29,32],[14,117,33],[14,312,313],[14,232,275],[14,314,315],[14,51,129],[14,278,317],[14,186,238],[14,282,65],[14,319,320],[14,318,321],[14,316,322],[14,139,195],[14,246,289],[14,324,325],[8,25,67],[14,326,327],[14,79,148],[14,203,256],[14,329,330],[14,328,331],[8,18,85],[14,297,333],[8,14,87],[14,335,96],[14,334,336],[14,215,264],[14,161,338],[8,37,101],[14,304,340],[14,339,341],[14,337,342],[14,332,343],[14,323,344],[14,41,43],[14,124,44],[14,346,347],[14,348,48],[14,68,141],[14,282,350],[14,319,351],[14,349,352],[14,197,249],[14,290,327],[14,354,355],[14,80,149],[14,204,257],[14,357,358],[14,356,359],[14,298,333],[8,31,87],[14,362,100],[14,361,363],[14,163,217],[14,305,340],[14,265,366],[14,365,367],[14,364,368],[14,360,369],[14,353,370],[14,225,55],[14,372,190],[14,57,132],[14,374,63],[14,373,375],[14,154,209],[14,86,377],[14,67,378],[14,259,300],[14,335,362],[14,380,381],[14,164,218],[14,102,383],[14,382,384],[14,379,385],[14,376,386],[14,69,78],[14,85,382],[14,388,389],[14,88,90],[14,225,391],[14,156,91],[14,392,393],[14,394,94],[14,340,102],[14,396,383],[14,99,397],[14,395,398]],[109,170,224,271,311,345,371,387,390,399]]],
+22:[22,[[[1,0,1],[1,2,3],[8,8,9],[1,4,5],[1,6,7],[8,11,12],[8,10,13],[4,0,1],[8,15,9],[8,16,13],[14,14,17],[2,0,1],[8,19,9],[8,20,13],[4,2,3],[8,8,22],[8,23,13],[8,15,22],[8,25,13],[14,24,26],[14,21,27],[14,18,28],[8,0,1],[8,30,22],[8,31,13],[2,2,3],[8,19,33],[8,34,13],[14,32,35],[8,30,33],[8,37,13],[8,2,3],[8,15,39],[8,40,13],[4,4,5],[8,42,12],[8,10,43],[14,41,44],[14,38,45],[14,36,46],[14,29,47],[8,23,43],[8,25,43],[14,49,50],[8,31,43],[8,34,43],[8,19,39],[8,54,43],[14,53,55],[14,52,56],[14,51,57],[8,30,9],[2,4,5],[8,60,12],[8,59,61],[8,23,61],[8,19,22],[8,64,61],[14,63,65],[14,62,66],[8,15,33],[8,68,61],[8,40,61],[8,4,5],[8,71,12],[8,20,72],[14,70,73],[14,69,74],[14,67,75],[14,58,76],[14,48,77],[8,8,33],[8,79,72],[8,68,72],[14,80,81],[8,37,72],[8,54,72],[8,11,6],[8,20,85],[14,84,86],[14,83,87],[14,82,88],[8,31,85],[8,40,85],[14,90,91],[8,42,6],[8,23,93],[8,25,93],[8,31,93],[14,95,96],[14,94,97],[14,92,98],[14,89,99],[8,34,93],[8,54,93],[14,101,102],[8,60,6],[8,59,104],[8,68,104],[8,71,6],[8,10,107],[14,106,108],[14,105,109],[14,103,110],[8,79,107],[8,68,107],[8,37,107],[14,113,114],[14,112,115],[8,54,107],[8,20,7],[8,31,7],[14,118,119],[14,117,120],[14,116,121],[14,111,122],[14,100,123],[14,78,124],[8,59,13],[14,17,126],[8,64,13],[8,79,13],[14,128,129],[14,24,130],[14,127,131],[8,8,39],[8,133,13],[14,35,134],[8,54,13],[8,16,43],[14,137,49],[14,136,138],[14,135,139],[14,132,140],[8,64,43],[8,79,43],[14,142,143],[8,37,43],[8,30,39],[8,146,43],[14,147,62],[14,145,148],[14,144,149],[8,25,61],[8,31,61],[14,151,152],[8,34,61],[8,54,61],[8,59,72],[14,155,156],[14,154,157],[14,153,158],[14,150,159],[14,141,160],[8,34,72],[14,80,162],[8,133,72],[8,146,72],[8,59,85],[14,165,166],[14,164,167],[14,163,168],[8,79,85],[8,54,85],[14,170,171],[8,64,93],[8,79,93],[14,173,174],[14,94,175],[14,172,176],[14,169,177],[8,37,93],[8,146,93],[14,179,180],[8,23,104],[8,34,104],[8,16,107],[14,183,184],[14,182,185],[14,181,186],[8,34,107],[8,133,107],[14,188,189],[14,112,190],[8,146,107],[8,59,7],[14,193,119],[14,192,194],[14,191,195],[14,187,196],[14,178,197],[14,161,198],[14,21,126],[8,68,13],[14,128,201],[14,26,202],[14,200,203],[14,38,134],[8,146,13],[8,20,43],[14,207,50],[14,206,208],[14,205,209],[14,204,210],[8,68,43],[14,142,212],[8,133,43],[8,10,61],[14,215,63],[14,214,216],[14,213,217],[8,79,61],[14,151,219],[8,37,61],[8,146,61],[8,23,72],[14,222,223],[14,221,224],[14,220,225],[14,218,226],[14,211,227],[14,81,162],[8,40,72],[8,10,85],[8,23,85],[14,231,232],[14,230,233],[14,229,234],[8,68,85],[8,146,85],[14,236,237],[8,68,93],[14,173,239],[14,95,240],[14,238,241],[14,235,242],[8,133,93],[8,10,104],[14,244,245],[8,25,104],[8,37,104],[8,20,107],[14,248,249],[14,247,250],[14,246,251],[8,40,107],[14,188,253],[14,113,254],[8,10,7],[8,23,7],[14,257,119],[14,256,258],[14,255,259],[14,252,260],[14,243,261],[14,228,262],[14,17,21],[14,32,129],[14,126,265],[14,264,266],[14,201,41],[8,59,43],[14,206,269],[14,136,270],[14,268,271],[14,267,272],[14,52,143],[8,40,43],[8,16,61],[14,275,276],[14,212,277],[14,274,278],[14,65,152],[8,133,61],[8,10,72],[14,281,282],[14,219,283],[14,280,284],[14,279,285],[14,273,286],[8,25,72],[14,288,83],[8,16,85],[14,230,290],[14,164,291],[14,289,292],[8,25,85],[8,34,85],[14,294,295],[8,10,93],[14,96,174],[14,297,298],[14,296,299],[14,293,300],[8,40,93],[14,239,302],[8,16,104],[8,64,104],[8,133,104],[14,305,306],[14,304,307],[14,303,308],[8,59,107],[14,114,189],[14,310,311],[8,16,7],[8,25,7],[14,313,314],[14,253,315],[14,312,316],[14,309,317],[14,301,318],[14,287,319],[14,128,265],[14,27,321],[14,201,44],[14,207,269],[14,137,324],[14,323,325],[14,322,326],[14,53,145],[8,20,61],[14,275,329],[14,214,330],[14,328,331],[14,154,221],[14,69,333],[8,16,72],[14,281,335],[14,334,336],[14,332,337],[14,327,338],[8,64,72],[14,340,84],[14,231,290],[14,165,342],[14,341,343],[8,64,85],[8,37,85],[14,345,346],[8,16,93],[14,179,244],[14,101,349],[14,348,350],[14,347,351],[14,344,352],[8,20,104],[8,31,104],[8,40,104],[14,355,356],[14,354,357],[14,302,358],[8,23,107],[14,117,192],[14,360,361],[8,64,7],[14,313,363],[14,256,364],[14,362,365],[14,359,366],[14,353,367],[14,339,368],[14,35,38],[14,41,136],[14,134,371],[14,370,372],[14,206,44],[14,374,325],[14,373,375],[14,55,147],[14,276,329],[14,215,378],[14,377,379],[14,155,222],[14,70,381],[14,282,335],[14,382,383],[14,380,384],[14,376,385],[8,31,72],[14,387,86],[14,232,294],[14,166,389],[14,388,390],[8,133,85],[14,345,392],[8,20,93],[14,102,180],[14,394,395],[14,393,396],[14,391,397],[14,245,304],[8,79,104],[8,54,104],[14,400,401],[14,354,402],[14,399,403],[8,25,107],[14,405,118],[14,193,257],[14,314,363],[14,407,408],[14,406,409],[14,404,410],[14,398,411],[14,386,412],[14,14,49],[14,50,142],[14,414,415],[14,212,328],[14,274,417],[14,416,418],[14,331,377],[14,156,223],[14,73,421],[14,379,422],[14,420,423],[14,419,424],[14,340,387],[14,288,426],[14,170,236],[14,90,428],[14,295,346],[14,429,430],[14,427,431],[8,59,93],[14,392,433],[14,182,247],[14,105,435],[14,434,436],[14,305,355],[8,146,104],[8,64,107],[14,439,440],[14,400,441],[14,438,442],[14,437,443],[14,432,444],[14,425,445],[14,67,151],[14,285,334],[14,447,448],[14,383,422],[14,382,450],[14,449,451],[14,427,91],[14,171,237],[14,348,394],[14,297,455],[14,454,456],[14,453,457],[14,433,106],[14,183,248],[14,459,460],[14,356,401],[14,306,462],[8,31,107],[14,439,464],[14,463,465],[14,461,466],[14,458,467],[14,452,468],[14,162,83],[14,82,470],[14,84,343],[14,292,472],[14,471,473],[14,474,85],[14,433,108],[14,184,249],[14,476,477],[14,310,360],[14,440,464],[14,405,480],[14,479,481],[14,478,482],[14,456,483],[14,475,484],[14,98,173],[14,174,239],[14,487,350],[14,486,488],[14,302,102],[14,490,180],[14,491,104],[14,489,492],[14,108,477],[14,494,482],[14,493,495],[14,14,112],[14,497,255],[14,311,117],[14,498,499],[14,192,256],[14,313,118],[14,501,502],[14,503,409],[14,500,504]],[125,199,263,320,369,413,446,469,485,496,505]]],
+23:[23,[[[4,0,1],[1,2,3],[8,8,9],[1,4,5],[1,6,7],[8,11,12],[8,10,13],[2,0,1],[8,15,9],[8,16,13],[1,0,1],[4,2,3],[8,18,19],[8,20,13],[14,17,21],[14,14,22],[8,8,19],[8,24,13],[8,0,1],[8,26,19],[8,27,13],[2,2,3],[8,15,29],[8,30,13],[14,28,31],[14,25,32],[14,23,33],[8,26,29],[8,35,13],[8,2,3],[8,8,37],[8,38,13],[8,18,9],[4,4,5],[8,41,12],[8,40,42],[14,39,43],[14,36,44],[8,20,42],[8,24,42],[8,27,42],[14,47,48],[14,46,49],[14,45,50],[14,34,51],[8,30,42],[8,15,37],[8,54,42],[8,26,9],[2,4,5],[8,57,12],[8,56,58],[14,55,59],[14,53,60],[8,20,58],[8,15,19],[8,63,58],[8,8,29],[8,65,58],[14,64,66],[14,62,67],[14,61,68],[8,38,58],[8,4,5],[8,71,12],[8,16,72],[8,18,29],[8,74,72],[14,73,75],[14,70,76],[8,65,72],[8,35,72],[8,54,72],[14,79,80],[14,78,81],[14,77,82],[14,69,83],[14,52,84],[8,11,6],[8,16,86],[8,27,86],[8,38,86],[14,88,89],[14,87,90],[8,41,6],[8,20,92],[8,24,92],[8,27,92],[14,94,95],[14,93,96],[14,91,97],[8,30,92],[8,54,92],[8,57,6],[8,56,101],[14,100,102],[14,99,103],[8,65,101],[8,71,6],[8,40,106],[8,74,106],[14,107,108],[14,105,109],[14,104,110],[14,98,111],[8,65,106],[8,35,106],[8,54,106],[14,114,115],[14,113,116],[8,11,7],[8,16,118],[8,27,118],[8,38,118],[14,120,121],[14,119,122],[14,117,123],[8,41,7],[8,20,125],[8,18,37],[8,127,125],[8,57,7],[8,24,129],[14,128,130],[14,126,131],[8,63,129],[8,74,129],[8,65,129],[14,134,135],[14,133,136],[14,132,137],[14,124,138],[14,112,139],[14,85,140],[8,40,13],[8,56,13],[14,14,143],[14,142,144],[8,63,13],[8,74,13],[14,146,147],[14,21,148],[14,145,149],[8,127,13],[8,54,13],[14,151,152],[14,31,153],[8,10,42],[8,63,42],[14,46,156],[14,155,157],[14,154,158],[14,150,159],[8,74,42],[8,35,42],[8,26,37],[8,163,42],[14,162,164],[14,161,165],[8,24,58],[8,27,58],[14,167,168],[14,59,169],[14,166,170],[8,30,58],[8,54,58],[8,56,72],[14,173,174],[14,172,175],[8,30,72],[8,127,72],[14,177,178],[14,75,179],[14,176,180],[14,171,181],[14,160,182],[8,163,72],[8,56,86],[8,74,86],[14,185,186],[14,184,187],[8,54,86],[8,63,92],[14,93,190],[14,189,191],[14,188,192],[8,74,92],[8,35,92],[8,163,92],[14,195,196],[14,194,197],[8,20,101],[8,30,101],[8,10,106],[14,200,201],[14,199,202],[14,198,203],[14,193,204],[8,30,106],[8,127,106],[14,206,207],[14,108,208],[8,163,106],[8,56,118],[8,74,118],[14,211,212],[14,210,213],[14,209,214],[8,54,118],[8,24,125],[8,38,125],[14,217,218],[14,216,219],[8,27,129],[14,221,135],[14,130,222],[14,220,223],[14,215,224],[14,205,225],[14,183,226],[14,17,143],[8,65,13],[14,146,229],[14,25,230],[14,228,231],[8,163,13],[14,151,233],[14,36,234],[8,16,42],[14,47,156],[14,236,237],[14,235,238],[14,232,239],[8,65,42],[8,127,42],[8,40,58],[14,242,243],[14,241,244],[8,74,58],[14,167,246],[14,62,247],[14,245,248],[8,35,58],[8,163,58],[8,20,72],[14,251,252],[14,250,253],[8,38,72],[14,177,255],[14,78,256],[14,254,257],[14,249,258],[14,240,259],[8,40,86],[8,20,86],[8,65,86],[14,262,263],[14,261,264],[8,163,86],[14,94,190],[14,266,267],[14,265,268],[8,65,92],[8,127,92],[8,40,101],[14,271,272],[14,270,273],[8,24,101],[8,35,101],[8,16,106],[14,276,277],[14,275,278],[14,274,279],[14,269,280],[8,38,106],[14,206,282],[14,113,283],[8,40,118],[8,20,118],[8,65,118],[14,286,287],[14,285,288],[14,284,289],[8,163,118],[8,63,125],[8,54,125],[14,292,293],[14,291,294],[14,133,222],[14,295,296],[14,290,297],[14,281,298],[14,260,299],[14,17,28],[14,145,301],[14,229,39],[14,147,303],[8,56,42],[14,233,305],[14,152,306],[14,304,307],[14,302,308],[14,161,241],[14,48,310],[8,38,42],[8,10,58],[14,313,64],[14,312,314],[14,311,315],[8,127,58],[14,246,317],[14,168,318],[8,40,72],[8,24,72],[14,321,79],[14,320,322],[14,319,323],[14,316,324],[14,309,325],[8,10,86],[14,255,327],[14,178,328],[8,24,86],[8,30,86],[8,40,92],[14,331,332],[14,330,333],[14,329,334],[14,194,270],[14,95,336],[8,38,92],[8,10,101],[8,63,101],[14,339,340],[14,338,341],[14,337,342],[14,335,343],[8,127,101],[8,56,106],[14,346,114],[14,345,347],[8,10,118],[14,282,349],[14,207,350],[14,348,351],[8,24,118],[8,30,118],[8,40,125],[14,354,355],[14,353,356],[8,27,125],[8,163,125],[14,359,134],[14,358,360],[14,357,361],[14,352,362],[14,344,363],[14,326,364],[14,21,25],[14,28,147],[14,146,367],[14,366,368],[14,43,155],[14,229,370],[14,305,53],[14,236,372],[14,371,373],[14,369,374],[14,162,242],[8,16,58],[14,377,66],[14,312,378],[14,376,379],[14,250,317],[14,172,381],[8,10,72],[8,63,72],[14,384,80],[14,383,385],[14,382,386],[14,380,387],[14,375,388],[14,184,261],[8,63,86],[8,35,86],[14,391,392],[14,327,393],[14,390,394],[8,10,92],[14,99,195],[14,396,397],[8,16,101],[14,338,399],[14,271,400],[14,398,401],[14,395,402],[8,27,101],[8,38,101],[8,20,106],[14,405,406],[14,404,407],[14,210,285],[14,115,409],[14,408,410],[8,63,118],[8,35,118],[14,412,413],[14,349,414],[8,10,125],[8,74,125],[8,40,129],[14,417,418],[14,416,419],[14,415,420],[14,411,421],[14,403,422],[14,389,423],[14,31,36],[14,39,152],[14,151,426],[14,425,427],[14,233,370],[14,305,55],[14,236,430],[14,429,431],[14,428,432],[14,164,243],[14,377,70],[14,313,435],[14,434,436],[14,251,320],[14,173,438],[8,27,72],[14,440,87],[14,383,441],[14,439,442],[14,437,443],[14,433,444],[14,185,262],[8,127,86],[14,391,447],[14,330,448],[14,446,449],[8,16,92],[14,100,196],[14,451,452],[14,339,399],[14,272,454],[14,453,455],[14,450,456],[8,74,101],[8,54,101],[8,24,106],[14,459,460],[14,458,461],[14,211,286],[14,119,463],[14,462,464],[8,127,118],[14,412,466],[14,353,467],[8,16,125],[8,65,125],[8,10,129],[14,470,471],[14,469,472],[14,468,473],[14,465,474],[14,457,475],[14,445,476],[14,156,161],[14,50,478],[14,53,162],[14,241,480],[14,312,55],[14,242,482],[14,481,483],[14,479,484],[14,377,73],[14,313,486],[14,434,487],[14,252,321],[14,174,489],[14,440,88],[14,384,491],[14,490,492],[14,488,493],[14,485,494],[14,263,331],[14,186,496],[14,392,447],[14,497,498],[8,56,92],[14,102,199],[14,500,501],[14,340,404],[14,275,503],[14,502,504],[14,499,505],[8,163,101],[8,63,106],[14,507,508],[14,458,509],[14,287,354],[14,212,511],[14,120,512],[14,510,513],[14,413,466],[8,56,125],[8,30,125],[8,16,129],[14,517,518],[14,516,519],[14,515,520],[14,514,521],[14,506,522],[14,495,523],[14,59,62],[14,64,168],[14,167,526],[14,525,527],[14,66,172],[14,246,529],[14,317,70],[14,250,531],[14,530,532],[14,528,533],[14,383,73],[14,439,535],[14,440,89],[14,384,537],[14,490,538],[14,536,539],[14,534,540],[14,189,266],[14,396,451],[14,332,543],[14,542,544],[14,500,105],[14,200,276],[14,405,459],[14,345,548],[14,547,549],[14,546,550],[14,545,551],[8,27,106],[14,507,553],[14,216,291],[14,121,555],[14,554,556],[14,416,469],[14,355,558],[8,35,125],[8,56,129],[14,560,561],[14,516,562],[14,559,563],[14,557,564],[14,552,565],[14,541,566],[14,75,78],[14,79,178],[14,177,569],[14,568,570],[14,80,184],[14,255,572],[14,573,86],[14,571,574],[14,107,201],[14,500,576],[14,346,406],[14,277,578],[14,577,579],[14,545,580],[14,508,553],[14,460,582],[14,217,292],[14,126,584],[14,583,585],[14,417,470],[14,358,587],[8,20,129],[14,560,589],[14,517,590],[14,588,591],[14,586,592],[14,581,593],[14,575,594],[14,190,194],[14,97,596],[14,270,397],[14,338,100],[14,271,599],[14,598,600],[14,597,601],[14,196,101],[14,602,603],[14,576,579],[14,218,293],[14,128,606],[14,583,607],[14,418,471],[14,359,609],[14,561,589],[14,518,611],[14,610,612],[14,608,613],[14,605,614],[14,604,615],[14,108,113],[14,114,207],[14,206,618],[14,617,619],[14,282,410],[14,621,118],[14,620,622],[14,125,613],[14,623,624],[14,142,130],[14,221,134],[14,133,627],[14,626,628]],[141,227,300,365,424,477,524,567,595,616,625,629]]],
+24:[24,[[[4,0,1],[1,2,3],[8,8,9],[1,4,5],[1,6,7],[8,11,12],[8,10,13],[2,0,1],[8,15,9],[8,16,13],[1,0,1],[4,2,3],[8,18,19],[8,20,13],[14,17,21],[14,14,22],[8,8,19],[8,24,13],[8,0,1],[8,26,19],[8,27,13],[2,2,3],[8,15,29],[8,30,13],[14,28,31],[14,25,32],[14,23,33],[8,26,29],[8,35,13],[8,2,3],[8,8,37],[8,38,13],[8,18,9],[4,4,5],[8,41,12],[8,40,42],[14,39,43],[14,36,44],[8,20,42],[8,24,42],[14,46,47],[8,27,42],[8,30,42],[14,49,50],[14,48,51],[14,45,52],[14,34,53],[8,15,37],[8,55,42],[8,26,9],[2,4,5],[8,58,12],[8,57,59],[8,20,59],[14,60,61],[14,56,62],[8,15,19],[8,64,59],[8,8,29],[8,66,59],[14,65,67],[8,38,59],[8,4,5],[8,70,12],[8,16,71],[14,69,72],[14,68,73],[14,63,74],[8,18,29],[8,76,71],[8,66,71],[8,35,71],[14,78,79],[14,77,80],[8,55,71],[4,6,7],[8,11,83],[8,16,84],[14,82,85],[8,27,84],[8,38,84],[14,87,88],[14,86,89],[14,81,90],[14,75,91],[14,54,92],[8,41,83],[8,20,94],[8,24,94],[8,27,94],[14,96,97],[14,95,98],[8,30,94],[8,55,94],[14,100,101],[8,58,83],[8,57,103],[8,66,103],[14,104,105],[14,102,106],[14,99,107],[8,70,83],[8,40,109],[8,76,109],[8,66,109],[14,111,112],[14,110,113],[8,35,109],[8,55,109],[14,115,116],[2,6,7],[8,11,118],[8,16,119],[8,27,119],[14,120,121],[14,117,122],[14,114,123],[14,108,124],[8,38,119],[8,41,118],[8,20,127],[8,18,37],[8,129,127],[14,128,130],[14,126,131],[8,58,118],[8,24,133],[8,64,133],[14,134,135],[8,76,133],[8,35,133],[14,137,138],[14,136,139],[14,132,140],[8,26,37],[8,142,133],[8,70,118],[8,20,144],[8,30,144],[14,145,146],[14,143,147],[8,6,7],[8,11,149],[8,10,150],[8,66,150],[14,151,152],[8,41,149],[8,16,154],[8,57,154],[14,155,156],[14,153,157],[14,148,158],[14,141,159],[14,125,160],[14,93,161],[8,40,13],[8,57,13],[14,14,164],[14,163,165],[8,64,13],[8,76,13],[14,167,168],[14,21,169],[14,166,170],[8,129,13],[8,55,13],[14,172,173],[14,31,174],[8,10,42],[14,176,46],[8,64,42],[8,76,42],[14,178,179],[14,177,180],[14,175,181],[14,171,182],[8,35,42],[8,142,42],[14,185,60],[14,184,186],[8,24,59],[8,27,59],[14,188,189],[8,30,59],[8,55,59],[14,191,192],[14,190,193],[14,187,194],[8,57,71],[8,30,71],[14,77,197],[14,196,198],[8,129,71],[8,142,71],[14,200,201],[8,57,84],[8,76,84],[14,203,204],[14,202,205],[14,199,206],[14,195,207],[14,183,208],[8,55,84],[8,64,94],[14,95,211],[14,210,212],[8,76,94],[8,35,94],[14,214,215],[8,142,94],[8,20,103],[14,217,218],[14,216,219],[14,213,220],[8,30,103],[8,10,109],[14,223,111],[14,222,224],[8,30,109],[8,129,109],[14,226,227],[8,142,109],[8,57,119],[14,229,230],[14,228,231],[14,225,232],[14,221,233],[8,76,119],[8,55,119],[8,24,127],[14,236,237],[14,235,238],[8,38,127],[14,240,134],[8,27,133],[8,66,133],[14,242,243],[14,241,244],[14,239,245],[8,129,133],[8,40,144],[8,24,144],[14,248,249],[14,247,250],[8,35,144],[8,16,150],[14,252,253],[8,30,150],[14,255,156],[14,254,256],[14,251,257],[14,246,258],[14,234,259],[14,209,260],[14,164,25],[14,17,262],[8,66,13],[14,264,36],[14,167,265],[14,263,266],[8,142,13],[8,16,42],[14,268,269],[14,172,270],[14,47,178],[8,66,42],[8,129,42],[14,273,274],[14,272,275],[14,271,276],[14,267,277],[8,40,59],[14,61,188],[14,279,280],[8,76,59],[8,35,59],[14,282,283],[8,142,59],[8,20,71],[14,285,286],[14,284,287],[14,281,288],[8,38,71],[14,197,290],[14,78,291],[8,40,84],[8,20,84],[14,293,294],[8,66,84],[8,142,84],[14,296,297],[14,295,298],[14,292,299],[14,289,300],[14,278,301],[8,66,94],[14,211,303],[14,96,304],[8,129,94],[8,40,103],[8,24,103],[14,307,308],[14,306,309],[14,305,310],[8,35,103],[8,16,109],[14,313,112],[14,312,314],[8,38,109],[14,226,316],[8,40,119],[8,20,119],[14,318,319],[14,317,320],[14,315,321],[14,311,322],[8,66,119],[8,142,119],[8,64,127],[14,325,326],[14,324,327],[8,55,127],[14,329,135],[8,30,133],[14,242,331],[14,330,332],[14,328,333],[8,38,133],[8,10,144],[8,64,144],[14,336,337],[14,335,338],[8,129,144],[8,57,150],[14,340,341],[8,35,150],[14,343,156],[14,342,344],[14,339,345],[14,334,346],[14,323,347],[14,302,348],[14,17,164],[14,14,350],[14,168,264],[14,28,352],[14,351,353],[14,173,268],[14,39,355],[8,57,42],[14,357,49],[14,179,273],[14,358,359],[14,356,360],[14,354,361],[8,38,42],[8,10,59],[14,364,65],[14,363,365],[14,189,282],[8,129,59],[8,40,71],[14,368,369],[14,367,370],[14,366,371],[8,24,71],[14,200,290],[14,79,374],[14,373,375],[8,10,84],[8,24,84],[8,30,84],[14,378,379],[14,377,380],[14,376,381],[14,372,382],[14,362,383],[8,40,94],[14,214,303],[14,97,386],[14,385,387],[8,38,94],[8,10,103],[14,389,390],[14,388,391],[8,64,103],[8,129,103],[8,57,109],[14,394,395],[14,393,396],[14,115,227],[8,10,119],[14,316,399],[14,398,400],[14,397,401],[14,392,402],[8,24,119],[8,30,119],[8,40,127],[14,405,406],[14,404,407],[8,27,127],[8,142,127],[14,409,410],[14,137,243],[14,411,412],[14,408,413],[8,55,133],[8,16,144],[14,415,416],[14,331,417],[8,27,144],[8,38,144],[14,419,420],[8,20,150],[8,129,150],[14,422,423],[14,421,424],[14,418,425],[14,414,426],[14,403,427],[14,384,428],[14,25,167],[14,21,430],[14,431,353],[14,176,269],[14,43,433],[14,357,50],[14,184,274],[14,435,436],[14,434,437],[14,432,438],[8,16,59],[14,440,67],[14,363,441],[14,191,283],[8,10,71],[14,368,444],[14,443,445],[14,442,446],[8,64,71],[14,201,293],[14,82,449],[14,448,450],[8,64,84],[8,35,84],[14,452,453],[14,377,454],[14,451,455],[14,447,456],[14,439,457],[8,10,94],[14,215,306],[14,100,460],[14,459,461],[8,16,103],[14,389,463],[14,462,464],[8,27,103],[8,38,103],[8,20,109],[14,467,468],[14,466,469],[14,116,229],[14,318,399],[14,471,472],[14,470,473],[14,465,474],[8,64,119],[8,35,119],[8,10,127],[14,477,478],[14,476,479],[8,76,127],[8,40,133],[14,481,482],[14,138,247],[14,483,484],[14,480,485],[8,57,144],[14,415,487],[14,335,488],[8,76,144],[8,55,144],[14,490,491],[8,24,150],[8,38,150],[14,493,494],[14,492,495],[14,489,496],[14,486,497],[14,475,498],[14,458,499],[14,36,172],[14,31,501],[14,502,356],[14,357,56],[14,185,279],[14,504,505],[14,434,506],[14,503,507],[14,440,69],[14,364,509],[14,192,285],[14,369,444],[14,511,512],[14,510,513],[8,27,71],[14,85,203],[14,515,516],[14,294,378],[8,129,84],[14,452,519],[14,518,520],[14,517,521],[14,514,522],[14,508,523],[8,16,94],[14,101,217],[14,525,526],[14,390,463],[14,307,528],[14,527,529],[8,76,103],[8,55,103],[8,24,109],[14,532,533],[14,531,534],[14,230,319],[14,120,536],[14,537,404],[14,535,538],[14,530,539],[8,129,119],[8,16,127],[14,541,542],[14,476,543],[8,66,127],[8,10,133],[14,545,546],[14,248,336],[14,143,548],[14,547,549],[14,544,550],[14,416,487],[8,66,144],[8,142,144],[14,553,554],[8,64,150],[8,55,150],[14,556,557],[14,555,558],[14,552,559],[14,551,560],[14,540,561],[14,524,562],[14,46,272],[14,49,359],[14,564,565],[14,50,436],[14,363,56],[14,568,505],[14,567,569],[14,566,570],[14,440,72],[14,364,572],[14,196,286],[14,373,448],[14,574,575],[14,573,576],[14,515,87],[14,204,296],[14,379,453],[14,579,580],[14,581,519],[14,578,582],[14,577,583],[14,571,584],[8,57,94],[14,586,104],[14,218,308],[14,393,466],[14,588,589],[14,587,590],[8,142,103],[8,64,109],[14,592,593],[14,531,594],[14,121,235],[14,324,405],[14,596,597],[14,595,598],[14,591,599],[8,57,127],[14,541,601],[14,477,602],[8,30,127],[8,16,133],[14,604,605],[14,145,249],[14,606,607],[14,603,608],[14,419,490],[14,337,610],[8,40,150],[14,553,612],[8,27,150],[8,142,150],[14,614,615],[14,613,616],[14,611,617],[14,609,618],[14,600,619],[14,585,620],[14,60,280],[14,65,367],[14,622,623],[14,67,443],[14,368,69],[14,626,511],[14,625,627],[14,624,628],[14,444,72],[14,369,630],[14,631,576],[14,88,210],[14,515,633],[14,297,385],[14,459,525],[14,635,636],[14,634,637],[14,632,638],[14,629,639],[14,105,222],[14,586,641],[14,312,394],[14,467,532],[14,643,644],[14,642,645],[8,27,109],[14,592,647],[14,126,236],[14,325,406],[14,649,650],[14,648,651],[14,646,652],[14,542,601],[14,478,654],[8,35,127],[8,57,133],[14,656,657],[14,658,146],[14,655,659],[14,340,420],[14,252,661],[14,554,612],[14,491,663],[14,662,664],[8,76,150],[8,40,154],[14,666,667],[14,665,668],[14,660,669],[14,653,670],[14,640,671],[14,77,292],[14,673,375],[14,450,84],[14,674,675],[14,676,637],[14,110,223],[14,586,678],[14,395,468],[14,313,680],[14,679,681],[14,593,647],[14,533,683],[14,237,326],[14,128,685],[14,545,604],[14,481,687],[14,409,688],[14,686,689],[14,684,690],[14,682,691],[8,20,133],[14,656,693],[14,253,341],[14,151,695],[14,694,696],[14,493,556],[14,422,698],[8,10,154],[14,666,700],[14,614,701],[14,699,702],[14,697,703],[14,692,704],[14,677,705],[14,95,305],[14,707,387],[14,389,101],[14,709,217],[14,461,710],[14,708,711],[14,712,103],[14,678,681],[14,130,240],[14,329,410],[14,715,716],[14,684,717],[14,714,718],[14,546,605],[14,482,720],[14,657,693],[14,152,255],[14,722,723],[14,721,724],[14,423,494],[14,343,726],[14,557,615],[14,667,700],[14,728,729],[14,727,730],[14,725,731],[14,719,732],[14,713,733],[14,163,111],[14,112,226],[14,735,736],[14,401,473],[14,737,738],[14,739,119],[14,693,155],[14,657,741],[14,721,742],[14,127,743],[14,740,744],[14,163,134],[14,242,137],[14,135,747],[14,746,748],[14,331,138],[14,243,750],[14,247,489],[14,751,752],[14,749,753],[14,549,144],[14,754,755],[14,700,155],[14,667,757],[14,150,758],[14,756,759]],[162,261,349,429,500,563,621,672,706,734,745,760]]]}
 
-if __name__ == "__main__":
-    _yukon_entrypoint()
+if __name__=="__main__":main()
